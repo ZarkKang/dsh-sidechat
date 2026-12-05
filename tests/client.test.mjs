@@ -186,20 +186,17 @@ test('注册右侧栏 tab 类型、tab body 与全局浮层', async () => {
   assert.equal(defs.length, 1)
   assert.equal(defs[0].id, 'dsh-sidechat')
   assert.equal(defs[0].kind, 'sidechat')
-  assert.equal(defs[0].title(), '侧栏对话')
-  assert.equal(defs[0].guide[0].title(), '侧栏对话')
+  assert.equal(defs[0].title(), '侧边对话')
+  assert.equal(defs[0].guide[0].title(), '侧边对话')
 
-  assert.equal(injected.join(','), 'main,sidebar.panellist,sidebar.footer.action,sidebar.right.pane.tab')
+  assert.equal(injected.join(','), 'main,sidebar.panellist,sidebar.right.pane.tab')
   const main = registered.find((entry) => entry.spec.name === 'main')
   assert.equal(main.spec.key, 'web-qa')
   assert.equal(typeof main.component, 'function')
   const nav = registered.find((entry) => entry.spec.name === 'sidebar.panellist')
   assert.equal(nav.spec.id, 'web-qa')
-  assert.equal(nav.spec.label(), '网页速答')
+  assert.equal(nav.spec.label(), '侧边对话')
   assert.equal(typeof nav.component, 'function')
-  const footer = registered.find((entry) => entry.spec.name === 'sidebar.footer.action')
-  assert.equal(footer.spec.id, 'sidechat')
-  assert.equal(typeof footer.component, 'function')
   const body = registered.find((entry) => entry.spec.name === 'sidebar.right.pane.tab')
   assert.equal(body.spec.key, 'dsh-sidechat')
   assert.equal(typeof body.component, 'function')
@@ -208,19 +205,37 @@ test('注册右侧栏 tab 类型、tab body 与全局浮层', async () => {
   const bar = environment.body.children[0]
   assert.equal(bar.className, 'dsc-selbar')
   assert.equal(bar.children.length, 2)
+  assert.equal(bar.children[0].textContent, '引用原文')
+  assert.equal(bar.children[1].textContent, '侧边对话')
   assert.equal(environment.document.head.children.length, 1)
 
-  // 尚未选中文字时点「插入」不应打开面板。
-  const clickInsert = bar.children[0].listeners.get('click')
-  clickInsert({ preventDefault() {}, stopPropagation() {} })
+  // 尚未选中文字时点「引用原文」不应打开侧边面板。
+  const clickQuote = bar.children[0].listeners.get('click')
+  clickQuote({ preventDefault() {}, stopPropagation() {} })
   assert.deepEqual(opened, [])
 })
 
-test('选中文字后浮出浮层，点「插入」写入草稿并打开面板', async () => {
+test('选中文字后浮出浮层，「引用原文」点击主对话自带的引用按钮', async () => {
   const environment = makeEnvironment()
   const plugin = await loadPlugin(environment)
   const { ctx, opened } = makeContext()
   plugin.apply(ctx)
+
+  let quoteClicks = 0
+  const native = {
+    textContent: '引用文本',
+    isConnected: true,
+    style: {},
+    parentElement: null,
+    closest(selector) {
+      return selector === 'button, [role="button"]' ? native : null
+    },
+    getBoundingClientRect: () => ({ width: 60, height: 24 }),
+    click() {
+      quoteClicks += 1
+    },
+  }
+  environment.document.querySelectorAll = () => [native]
 
   const bar = environment.body.children[0]
   const textNode = { nodeType: 3, parentElement: { closest: () => null } }
@@ -234,14 +249,12 @@ test('选中文字后浮出浮层，点「插入」写入草稿并打开面板',
   assert.equal(bar.style.left, '100px')
 
   bar.children[0].listeners.get('click')({ preventDefault() {}, stopPropagation() {} })
-  assert.deepEqual(opened, ['toggle', 'sidechat'])
+  assert.equal(quoteClicks, 1)
+  assert.deepEqual(opened, [])
   assert.equal(bar.style.display, 'none')
-
-  const saved = JSON.parse(environment.stored.at(-1))
-  assert.equal(saved.conversations[0].draft, '> 第一行\n> 第二行')
 })
 
-test('选中文字后点「直接问」打开面板并排队一个问题', async () => {
+test('选中文字后点「侧边对话」打开面板并发送', async () => {
   const environment = makeEnvironment()
   const plugin = await loadPlugin(environment)
   const { ctx, opened } = makeContext()

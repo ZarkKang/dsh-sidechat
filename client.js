@@ -2,10 +2,11 @@
  * dsh-sidechat —— 客户端半边。
  *
  * 三块能力，共用一份模块级 store 与 localStorage：
- *   1. 「网页速答」全局面板（`sidebar.panellist` + `main`）：左侧是本地会话历史，
+ *   1. 「侧边对话」全局面板（`sidebar.panellist` + `main`）：左侧是本地会话历史，
  *      右侧是完整的对话区，视觉对齐 chat.deepseek.com 的主区。
  *   2. 右侧栏 tab（`sidebar.right.pane.tab`）：同一份对话的紧凑视图，适合边看边问。
- *   3. 全局划词浮层：选中任意正文后浮出「插入 / 直接问」。
+ *   3. 全局划词浮层：选中任意正文后浮出「引用原文 / 侧边对话」。
+ *      「引用原文」复用主对话自带的引用能力，把选中内容送进主输入框。
  *
  * 对话按会话存：新建、切换、重命名、删除、搜索都在本地完成，不上传服务器。
  */
@@ -23,11 +24,11 @@ window.__ModuleLoader__.load({
     /** 右侧栏 tab 判别值 */
     var KIND = 'sidechat'
     /** 右侧栏 tab 标题 */
-    var TITLE = '侧栏对话'
+    var TITLE = '侧边对话'
     /** 主区面板 id：同时作为 `main` 的 key 与 `sidebar.panellist` 的 id */
     var PANEL_ID = 'web-qa'
     /** 左栏入口名 */
-    var PANEL_LABEL = '网页速答'
+    var PANEL_LABEL = '侧边对话'
     var API = '/plugins/dsh-sidechat/api'
     var LOGO_URL = API + '/logo.svg'
     var STORAGE_KEY = 'dsh.sidechat.v2'
@@ -498,7 +499,113 @@ window.__ModuleLoader__.load({
       return '请解读下面这段内容，并说明其中的关键点：\n\n' + quote(text)
     }
 
-    /** 当前主区是否正显示「网页速答」面板。 */
+    /** 主对话自带划词引用按钮的文案；中文界面为「引用文本」。 */
+    var NATIVE_QUOTE_LABELS = ['引用文本', '引用原文']
+
+    /**
+     * 找主对话自带的引用按钮。
+     *
+     * 只认「小尺寸 + 可点击容器」的节点，避免把正文里恰好出现的同名文字当成按钮。
+     */
+    function findNativeQuoteLabel() {
+      if (typeof document.querySelectorAll !== 'function') return null
+      var nodes = document.querySelectorAll('button, [role="button"], span, div')
+      var best = null
+      for (var i = 0; i < nodes.length; i += 1) {
+        var node = nodes[i]
+        if (node.closest('[data-dsh-sidechat]')) continue
+        if (node.closest('button, [role="button"]') === null) continue
+        var text = (node.textContent || '').trim()
+        if (NATIVE_QUOTE_LABELS.indexOf(text) < 0) continue
+        var rect = node.getBoundingClientRect()
+        if (rect.width === 0 || rect.height === 0) continue
+        if (rect.width > 220 || rect.height > 48) continue
+        var area = rect.width * rect.height
+        if (best === null || area < best.area) best = { node: node, area: area }
+      }
+      return best === null ? null : best.node
+    }
+
+    /** 从文本标签向上找到整个药丸容器（用于临时隐藏）。 */
+    function nativeQuoteRoot(label) {
+      var root = label
+      var node = label
+      for (var i = 0; i < 4; i += 1) {
+        var parent = node.parentElement
+        if (parent === null) break
+        if (parent.closest('[data-dsh-sidechat]')) break
+        if ((parent.textContent || '').trim() !== (label.textContent || '').trim()) break
+        var rect = parent.getBoundingClientRect()
+        if (rect.width > 280 || rect.height > 64) break
+        root = parent
+        node = parent
+      }
+      return root
+    }
+
+    /** 兜底：原生按钮找不到时，把引用写进主对话输入框。 */
+    function quoteIntoMainComposer(text) {
+      if (typeof document.querySelectorAll !== 'function') return false
+      var nodes = document.querySelectorAll('[contenteditable="true"], textarea')
+      var target = null
+      for (var i = nodes.length - 1; i >= 0; i -= 1) {
+        var node = nodes[i]
+        if (node.closest('[data-dsh-sidechat]')) continue
+        if (node.getAttribute('aria-hidden') === 'true') continue
+        var rect = node.getBoundingClientRect()
+        if (rect.width < 120 || rect.height < 18) continue
+        if (rect.bottom < 0 || rect.top > window.innerHeight) continue
+        target = node
+        break
+      }
+      if (target === null) return false
+      var payload = quote(text) + '\n'
+      try {
+        target.focus()
+      } catch (error) {
+        void error
+      }
+      if (target.tagName === 'TEXTAREA') {
+        var desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(target), 'value')
+        var start = typeof target.selectionStart === 'number' ? target.selectionStart : target.value.length
+        var end = typeof target.selectionEnd === 'number' ? target.selectionEnd : start
+        var next = target.value.slice(0, start) + payload + target.value.slice(end)
+        if (desc && typeof desc.set === 'function') desc.set.call(target, next)
+        else target.value = next
+        target.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      }
+      try {
+        var data = new DataTransfer()
+        data.setData('text/plain', payload)
+        target.dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }))
+        return true
+      } catch (error) {
+        void error
+        return false
+      }
+    }
+
+    /** 引用原文：优先复用主对话自带的引用按钮。 */
+    function quoteIntoMain(text, nativeLabel) {
+      if (String(text == null ? '' : text).trim() === '') return false
+      var label = nativeLabel !== null && nativeLabel !== undefined && nativeLabel.isConnected
+        ? nativeLabel
+        : findNativeQuoteLabel()
+      if (label !== null) {
+        label.click()
+        return true
+      }
+      if (quoteIntoMainComposer(text)) return true
+      console.warn('dsh-sidechat: 没找到主对话的引用入口，无法写入引用')
+      return false
+    }
+
+    /** 当前主区是否正显示「侧边对话」面板。 */
     function isWebPanelActive() {
       if (pluginCtx === null || !pluginCtx.layout) return false
       try {
@@ -506,19 +613,6 @@ window.__ModuleLoader__.load({
       } catch (error) {
         return false
       }
-    }
-
-    function insertText(text) {
-      if (String(text == null ? '' : text).trim() === '') return false
-      var conv = activeConversation()
-      var block = quote(text)
-      conv.draft = conv.draft === '' ? block : conv.draft + '\n\n' + block
-      conv.updatedAt = Date.now()
-      state.focusPending = true
-      save()
-      emit()
-      if (!isWebPanelActive()) openPanel()
-      return true
     }
 
     function askAbout(text) {
@@ -601,6 +695,9 @@ window.__ModuleLoader__.load({
 
       var lastText = ''
       var pendingShow = 0
+      /** 被我们临时藏起来的主对话引用按钮。 */
+      var hiddenQuote = null
+      var quoteTimer = 0
 
       function button(label, onClick) {
         var node = document.createElement('button')
@@ -622,16 +719,42 @@ window.__ModuleLoader__.load({
       }
 
       bar.append(
-        button('插入', function () {
-          insertText(lastText)
+        button('引用原文', function () {
+          quoteIntoMain(lastText, hiddenQuote === null ? null : hiddenQuote.label)
         }),
-        button('直接问', function () {
+        button('侧边对话', function () {
           askAbout(lastText)
         })
       )
 
+      function restoreNativeQuote() {
+        if (hiddenQuote === null) return
+        if (hiddenQuote.root.isConnected) hiddenQuote.root.style.display = hiddenQuote.display
+        hiddenQuote = null
+      }
+
+      /** 把主对话自带的「引用文本」药丸藏起来，避免和我们的双按钮重复。 */
+      function hideNativeQuote() {
+        var label = findNativeQuoteLabel()
+        if (label === null) return
+        var root = nativeQuoteRoot(label)
+        if (root === null) return
+        if (hiddenQuote !== null && hiddenQuote.root === root) {
+          // React 重渲染可能把 display 写回去，这里再压一次。
+          root.style.display = 'none'
+          hiddenQuote.label = label
+          return
+        }
+        restoreNativeQuote()
+        hiddenQuote = { root: root, label: label, display: root.style.display }
+        root.style.display = 'none'
+      }
+
       function hide() {
+        window.clearTimeout(quoteTimer)
+        quoteTimer = 0
         bar.style.display = 'none'
+        restoreNativeQuote()
       }
 
       function insideBar(node) {
@@ -687,6 +810,13 @@ window.__ModuleLoader__.load({
         bar.style.left = Math.round(left) + 'px'
         bar.style.top = Math.round(top) + 'px'
         bar.style.visibility = 'visible'
+
+        // 原生引用药丸比我们的浮层晚一帧渲染，补两次检查。
+        window.clearTimeout(quoteTimer)
+        quoteTimer = window.setTimeout(function () {
+          hideNativeQuote()
+          quoteTimer = window.setTimeout(hideNativeQuote, 220)
+        }, 60)
       }
 
       function scheduleShow() {
@@ -736,6 +866,8 @@ window.__ModuleLoader__.load({
 
       return function () {
         window.clearTimeout(pendingShow)
+        window.clearTimeout(quoteTimer)
+        restoreNativeQuote()
         document.removeEventListener('mouseup', onMouseUp, true)
         document.removeEventListener('keyup', onKeyUp, true)
         document.removeEventListener('selectionchange', onSelectionChange)
@@ -902,12 +1034,6 @@ window.__ModuleLoader__.load({
 
       // 轻提示
       '.dsc-toast{position:absolute;left:50%;top:58px;transform:translateX(-50%);max-width:80%;padding:7px 12px;border-radius:9px;background:rgba(28,30,36,.92);color:#fff;font-size:12px;line-height:18px;z-index:5;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.18);}',
-
-      // 左侧栏入口（footer）
-      '.dsc-entry{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:500 13px/1 system-ui,sans-serif;cursor:pointer;text-align:left;}',
-      '.dsc-entry:hover{background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.06));}',
-      '.dsc-entry-icon{width:18px;height:18px;flex:0 0 auto;background:currentColor;-webkit-mask:' + WHALE_MASK + ';mask:' + WHALE_MASK + ';}',
-      '.dsc-entry:not(.dsc-entry-wide){justify-content:center;padding:0;}',
 
       // 顶部导航图标（sidebar.panellist）
       '.dsc-nav-icon{display:inline-flex;align-items:center;justify-content:center;color:inherit;}',
@@ -1478,7 +1604,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsc-hero' },
             h('span', { className: 'dsc-hero-mark', 'aria-hidden': 'true' }),
             h('h1', { className: 'dsc-hello' }, greeting()),
-            h('p', { className: 'dsc-sub' }, '直接提问，或在页面里选中文字后用「插入 / 直接问」带进来。')),
+            h('p', { className: 'dsc-sub' }, '直接提问，或在页面里选中文字后用「引用原文 / 侧边对话」。')),
           catalogError,
           composer,
           full ? h('div', { className: 'dsc-note' }, '内容由 AI 生成，请仔细甄别') : null)
@@ -1667,27 +1793,6 @@ window.__ModuleLoader__.load({
       return h(ChatPanel, { full: false })
     }
 
-    // ── 左侧栏入口 ──────────────────────────────────────────────────────────
-
-    function openFromEntry() {
-      state.focusPending = true
-      emit()
-      openPanel()
-    }
-
-    function SidebarEntry(props) {
-      var wide = !!(props && props.wide)
-      return h('button', {
-        type: 'button',
-        className: 'dsc-entry' + (wide ? ' dsc-entry-wide' : ''),
-        onClick: openFromEntry,
-        title: TITLE,
-        'aria-label': '打开侧栏对话',
-      },
-      h('span', { className: 'dsc-entry-icon', 'aria-hidden': 'true' }),
-      wide ? h('span', { className: 'dsc-entry-label' }, TITLE) : null)
-    }
-
     // ── 插件体 ──────────────────────────────────────────────────────────────
 
     return {
@@ -1719,7 +1824,7 @@ window.__ModuleLoader__.load({
                 return TITLE
               },
               description: function () {
-                return '选中文字可直接插入或提问'
+                return '选中文字可引用到主对话，或发起侧边对话'
               },
             }],
           })
@@ -1745,15 +1850,6 @@ window.__ModuleLoader__.load({
             }, PanelIcon)
           })
         }, 'dsh-sidechat: web panel icon')
-
-        ctx.effect(function () {
-          return ctx.slots.inject('sidebar.footer.action', function () {
-            return ctx.slots.register({
-              name: 'sidebar.footer.action',
-              id: 'sidechat',
-            }, SidebarEntry)
-          })
-        }, 'dsh-sidechat: sidebar entry')
 
         ctx.effect(function () {
           return ctx.slots.inject('sidebar.right.pane.tab', function () {
