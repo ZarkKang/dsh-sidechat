@@ -1,0 +1,56 @@
+{
+  "name": "dsh-sidechat",
+  "version": "0.1.0",
+  "description": "DSH 右侧栏对话面板：复用宿主已登录的 DeepSeek 账号与模型，页面选中文字可浮出「插入 / 直接问」。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "assets/logo.svg"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "verify": "node scripts/verify.mjs",
+    "pack": "npm pack --dry-run"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek",
+    "harness",
+    "chat",
+    "sidebar"
+  ],
+  "author": "ZarkKang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ZarkKang/dsh-sidechat.git"
+  },
+  "homepage": "https://github.com/ZarkKang/dsh-sidechat#readme",
+  "bugs": {
+    "url": "https://github.com/ZarkKang/dsh-sidechat/issues"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.5": "compatible"
+      }
+    }
+  }
+}
