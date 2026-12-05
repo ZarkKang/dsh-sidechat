@@ -54,6 +54,8 @@ window.__ModuleLoader__.load({
     var abortController = null
     var catalogLoading = false
     var submitLock = false
+    /** 用户是否停在列表底部：决定流式输出时要不要自动跟随。 */
+    var stickBottom = true
 
     function loadPersisted() {
       try {
@@ -208,6 +210,8 @@ window.__ModuleLoader__.load({
       state.draft = ''
       state.streaming = true
       state.pendingAsk = null
+      state.focusPending = true
+      stickBottom = true
       save()
       emit()
 
@@ -550,7 +554,66 @@ window.__ModuleLoader__.load({
       '.dsc-selbar{position:fixed;z-index:2147483000;display:none;gap:4px;padding:4px;border-radius:10px;background:var(--dsw-alias-bg-layer-3,#1f2024);box-shadow:0 6px 22px rgba(0,0,0,.28);user-select:none;}',
       '.dsc-selbar-btn{font:12px/1 system-ui,sans-serif;color:#fff;background:transparent;border:0;border-radius:7px;padding:7px 10px;cursor:pointer;white-space:nowrap;}',
       '.dsc-selbar-btn:hover{background:rgba(255,255,255,.16);}',
-      '.dsc-chip:focus-visible,.dsc-send:focus-visible,.dsc-btn:focus-visible,.dsc-select:focus-visible,.dsc-selbar-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px;}',
+      '.dsc-chip:focus-visible,.dsc-send:focus-visible,.dsc-btn:focus-visible,.dsc-select:focus-visible,.dsc-selbar-btn:focus-visible,.dsc-entry:focus-visible,.dsc-iconbtn:focus-visible,.dsc-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:1px;}',
+      // ── 顶部品牌栏 ─────────────────────────────────────────────────────────
+      '.dsc-head{padding:8px 10px;gap:6px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06));}',
+      '.dsc-brand{display:flex;flex:0 0 auto;align-items:center;gap:5px;color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-brand-icon{width:18px;height:18px;background:var(--dsw-alias-brand-primary,#4d6bfe);-webkit-mask:url("/plugins/dsh-sidechat/api/logo.svg") center/contain no-repeat;mask:url("/plugins/dsh-sidechat/api/logo.svg") center/contain no-repeat;}',
+      '.dsc-brand-name{font-size:13px;font-weight:600;letter-spacing:.1px;}',
+      '.dsc-model{position:relative;display:flex;flex:1 1 auto;justify-content:flex-end;min-width:0;}',
+      '.dsc-model .dsc-select{max-width:160px;border:0;background:transparent;padding:0 20px 0 6px;height:28px;border-radius:14px;appearance:none;-webkit-appearance:none;text-overflow:ellipsis;color:var(--dsw-alias-label-secondary,#8a8f99);}',
+      '.dsc-model .dsc-select:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-chevron{position:absolute;right:5px;top:50%;width:12px;height:12px;margin-top:-6px;pointer-events:none;color:var(--dsw-alias-label-caption,#a8adb8);}',
+      '.dsc-iconbtn{display:flex;flex:0 0 auto;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#8a8f99);cursor:pointer;}',
+      '.dsc-iconbtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-iconbtn svg{width:16px;height:16px;}',
+      // ── 首页：招呼 + 输入卡居中 ─────────────────────────────────────────────
+      '.dsc-panel-home .dsc-home{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;justify-content:safe center;gap:18px;padding:12px 14px 24px;}',
+      '.dsc-panel-home .dsc-hero{padding:0 4px;}',
+      '.dsc-panel-home .dsc-composer{margin:0;}',
+      '.dsc-hero-title{font-size:21px;}',
+      // ── 消息操作 / 代码块 ───────────────────────────────────────────────────
+      '.dsc-actions{display:flex;gap:2px;margin-top:2px;opacity:0;transition:opacity .15s;}',
+      '.dsc-bot:hover .dsc-actions,.dsc-bot:focus-within .dsc-actions{opacity:1;}',
+      '.dsc-action{display:flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-caption,#a8adb8);cursor:pointer;}',
+      '.dsc-action:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-action svg{width:14px;height:14px;}',
+      '.dsc-code-wrap{margin:8px 0;border-radius:12px;background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.12));overflow:hidden;}',
+      '.dsc-code-wrap .dsc-code{margin:0;border-radius:0;background:transparent;}',
+      '.dsc-code-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid rgba(127,127,127,.14);font:11px/1.4 ui-monospace,Consolas,monospace;color:var(--dsw-alias-label-caption,#a8adb8);}',
+      '.dsc-code-copy{padding:3px 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:11px/1.4 inherit;cursor:pointer;}',
+      '.dsc-code-copy:hover{background:rgba(127,127,127,.16);color:var(--dsw-alias-label-primary,#1f2024);}',
+      // ── 轻量 Markdown ──────────────────────────────────────────────────────
+      '.dsc-h1{margin:8px 0 2px;font-size:17px;font-weight:600;}',
+      '.dsc-h2{margin:8px 0 2px;font-size:15.5px;font-weight:600;}',
+      '.dsc-h3{margin:6px 0 2px;font-size:14px;font-weight:600;}',
+      '.dsc-li{display:flex;gap:6px;padding-left:2px;}',
+      '.dsc-li-dot{flex:0 0 auto;color:var(--dsw-alias-label-caption,#a8adb8);}',
+      '.dsc-quote{padding:1px 0 1px 10px;border-left:2px solid var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-label-secondary,#8a8f99);}',
+      '.dsc-link{color:var(--dsw-alias-brand-text,var(--dsw-alias-brand-primary,#4d6bfe));text-decoration:none;border-bottom:1px solid currentColor;}',
+      '.dsc-cursor{display:inline-block;width:7px;height:15px;margin-left:2px;vertical-align:-2px;border-radius:2px;background:var(--dsw-alias-brand-primary,#4d6bfe);animation:dsc-blink 1s steps(2,start) infinite;}',
+      '@keyframes dsc-blink{0%,49%{opacity:1}50%,100%{opacity:0}}',
+      // ── 回到底部 / 附件键 ───────────────────────────────────────────────────
+      '.dsc-scroll{position:absolute;right:16px;bottom:132px;display:flex;align-items:center;justify-content:center;width:30px;height:30px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:50%;background:var(--dsw-alias-bg-layer-2,#fff);color:var(--dsw-alias-label-secondary,#8a8f99);box-shadow:0 2px 8px rgba(0,0,0,.08);cursor:pointer;z-index:2;}',
+      '.dsc-scroll:hover{color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-scroll svg{width:14px;height:14px;}',
+      '.dsc-panel{position:relative;}',
+      '.dsc-attach{display:flex;flex:0 0 auto;align-items:center;justify-content:center;width:30px;height:30px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-caption,#a8adb8);cursor:not-allowed;opacity:.6;}',
+      '.dsc-attach svg{width:16px;height:16px;}',
+      '.dsc-toggles{overflow-x:auto;scrollbar-width:none;}',
+      '.dsc-toggles::-webkit-scrollbar{display:none;}',
+      // ── 左侧栏入口 ─────────────────────────────────────────────────────────
+      '.dsc-entry{display:flex;align-items:center;gap:8px;width:100%;height:36px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#8a8f99);font:13px/1 inherit;text-align:left;white-space:nowrap;overflow:hidden;cursor:pointer;}',
+      '.dsc-entry:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(38,49,72,.06));color:var(--dsw-alias-label-primary,#1f2024);}',
+      '.dsc-entry:not(.dsc-entry-wide){justify-content:center;width:36px;height:36px;margin:0 auto;padding:0;}',
+      '.dsc-entry-icon{flex:0 0 auto;width:18px;height:18px;background:currentColor;-webkit-mask:url("/plugins/dsh-sidechat/api/logo.svg") center/contain no-repeat;mask:url("/plugins/dsh-sidechat/api/logo.svg") center/contain no-repeat;}',
+      '.dsc-entry-label{overflow:hidden;text-overflow:ellipsis;}',
+      // ── 流式等待点 ─────────────────────────────────────────────────────────
+      '.dsc-typing{display:flex;gap:4px;padding:4px 0 0;}',
+      '.dsc-dot{width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-label-caption,#a8adb8);animation:dsc-pulse 1.2s ease-in-out infinite;}',
+      '.dsc-dot:nth-child(2){animation-delay:.15s;}',
+      '.dsc-dot:nth-child(3){animation-delay:.3s;}',
+      '@keyframes dsc-pulse{0%,80%,100%{opacity:.25}40%{opacity:1}}',
     ].join('')
 
     function installStyles() {
@@ -579,9 +642,37 @@ window.__ModuleLoader__.load({
       return state
     }
 
+    function copyText(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text)
+      }
+      return Promise.reject(new Error('剪贴板不可用'))
+    }
+
+    /** 带语言标签与复制按钮的代码块。 */
+    function CodeBlock(props) {
+      var copiedState = useState(false)
+      var copied = copiedState[0]
+      var setCopied = copiedState[1]
+      return h('div', { className: 'dsc-code-wrap' },
+        h('div', { className: 'dsc-code-head' },
+          h('span', null, props.lang || 'text'),
+          h('button', {
+            type: 'button',
+            className: 'dsc-code-copy',
+            onClick: function () {
+              copyText(props.code).then(function () {
+                setCopied(true)
+                window.setTimeout(function () { setCopied(false) }, 1200)
+              }, function () {})
+            },
+          }, copied ? '已复制' : '复制')),
+        h('pre', { className: 'dsc-code' }, h('code', null, props.code)))
+    }
+
     function renderInline(text) {
       var nodes = []
-      var pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g
+      var pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g
       var last = 0
       var match
       var key = 0
@@ -590,8 +681,17 @@ window.__ModuleLoader__.load({
         var token = match[0]
         if (token.indexOf('**') === 0) {
           nodes.push(h('strong', { key: 'b' + (key += 1) }, token.slice(2, -2)))
-        } else {
+        } else if (token.charAt(0) === '`') {
           nodes.push(h('code', { key: 'c' + (key += 1), className: 'dsc-inline-code' }, token.slice(1, -1)))
+        } else {
+          var link = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token)
+          nodes.push(h('a', {
+            key: 'a' + (key += 1),
+            className: 'dsc-link',
+            href: link[2],
+            target: '_blank',
+            rel: 'noreferrer noopener',
+          }, link[1]))
         }
         last = match.index + token.length
       }
@@ -599,15 +699,36 @@ window.__ModuleLoader__.load({
       return nodes
     }
 
+    /** 轻量 Markdown：标题、列表、引用、链接、粗体、行内代码；其余按纯文本。 */
     function renderPlain(text, key) {
       var lines = text.split('\n')
       return h('div', { key: key }, lines.map(function (line, index) {
-        if (line.trim() === '') return h('div', { key: index, className: 'dsc-gap' })
+        var trimmed = line.trim()
+        if (trimmed === '') return h('div', { key: index, className: 'dsc-gap' })
+        var heading = /^(#{1,3})\s+(.*)$/.exec(trimmed)
+        if (heading !== null) {
+          return h('div', { key: index, className: 'dsc-h' + heading[1].length }, renderInline(heading[2]))
+        }
+        var bullet = /^[-*]\s+(.*)$/.exec(line)
+        if (bullet !== null) {
+          return h('div', { key: index, className: 'dsc-li' },
+            h('span', { className: 'dsc-li-dot' }, '•'),
+            h('span', null, renderInline(bullet[1])))
+        }
+        var ordered = /^(\d+)[.)]\s+(.*)$/.exec(trimmed)
+        if (ordered !== null) {
+          return h('div', { key: index, className: 'dsc-li' },
+            h('span', { className: 'dsc-li-dot' }, ordered[1] + '.'),
+            h('span', null, renderInline(ordered[2])))
+        }
+        var quoteLine = /^>\s?(.*)$/.exec(line)
+        if (quoteLine !== null) {
+          return h('div', { key: index, className: 'dsc-quote' }, renderInline(quoteLine[1]))
+        }
         return h('div', { key: index }, renderInline(line))
       }))
     }
 
-    /** 极简 Markdown：只认围栏代码块、粗体、行内代码；其余按纯文本渲染。 */
     function renderRich(text) {
       var out = []
       var pattern = /```([^\n`]*)\n?([\s\S]*?)```/g
@@ -616,7 +737,7 @@ window.__ModuleLoader__.load({
       var index = 0
       while ((match = pattern.exec(text)) !== null) {
         if (match.index > last) out.push(renderPlain(text.slice(last, match.index), 'p' + (index += 1)))
-        out.push(h('pre', { key: 'code' + (index += 1), className: 'dsc-code' }, h('code', null, match[2])))
+        out.push(h(CodeBlock, { key: 'code' + (index += 1), lang: match[1].trim(), code: match[2] }))
         last = match.index + match[0].length
       }
       if (last < text.length) out.push(renderPlain(text.slice(last), 'p' + (index + 1)))
@@ -676,6 +797,73 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M8 1.6l1.35 3.8L13 6.75l-3.65 1.35L8 11.9 6.65 8.1 3 6.75 6.65 5.4z', fill: 'currentColor' }))
     }
 
+    function globeIcon() {
+      return h('svg', { className: 'dsc-spark', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('circle', { cx: 8, cy: 8, r: 5.6, stroke: 'currentColor', strokeWidth: 1.25 }),
+        h('path', {
+          d: 'M2.4 8h11.2M8 2.4c3 3 3 8.2 0 11.2M8 2.4c-3 3-3 8.2 0 11.2',
+          stroke: 'currentColor',
+          strokeWidth: 1.1,
+        }))
+    }
+
+    function chevronIcon() {
+      return h('svg', { className: 'dsc-chevron', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function plusIcon() {
+      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M8 3v10M3 8h10', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
+    }
+
+    function attachIcon() {
+      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', {
+          d: 'M10.6 4.2 5.9 8.9a2.2 2.2 0 0 0 3.1 3.1l4.8-4.8a3.8 3.8 0 0 0-5.4-5.4L3.6 6.6a5.4 5.4 0 0 0 7.6 7.6l3.2-3.2',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinecap: 'round',
+        }))
+    }
+
+    function copyIcon() {
+      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('rect', { x: 5.5, y: 5.5, width: 7, height: 7, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.3 }),
+        h('path', { d: 'M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5', stroke: 'currentColor', strokeWidth: 1.3 }))
+    }
+
+    function retryIcon() {
+      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', {
+          d: 'M13 8a5 5 0 1 1-1.6-3.7M13 3v3h-3',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }))
+    }
+
+    function downIcon() {
+      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M8 3v9m0 0 3.5-3.5M8 12 4.5 8.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    /** 重新生成某条回答：从它前面的用户消息开始重放，丢弃旧分支。 */
+    function regenerate(index) {
+      if (state.streaming) return
+      var target = state.messages[index]
+      if (!target || target.role !== 'assistant') return
+      var userIndex = index - 1
+      while (userIndex >= 0 && state.messages[userIndex].role !== 'user') userIndex -= 1
+      if (userIndex < 0) return
+      var text = state.messages[userIndex].content
+      state.messages = state.messages.slice(0, userIndex)
+      save()
+      emit()
+      void sendMessage(text)
+    }
+
     function SideChatBody() {
       var snap = useStore()
       var listRef = useRef(null)
@@ -710,7 +898,7 @@ window.__ModuleLoader__.load({
 
       useEffect(function () {
         var list = listRef.current
-        if (list !== null) list.scrollTop = list.scrollHeight
+        if (list !== null && stickBottom) list.scrollTop = list.scrollHeight
       }, [snap.tick, snap.messages.length])
 
       /** 提交：先收起输入框高度，再交给带互斥锁的发送引擎。 */
@@ -754,9 +942,29 @@ window.__ModuleLoader__.load({
 
       var hasMessages = snap.messages.length > 0
       var deepAvailable = reasoningEfforts().length > 0
+      var atBottomState = useState(true)
+      var atBottom = atBottomState[0]
+      var setAtBottom = atBottomState[1]
 
-      return h('div', { className: 'dsc-panel', 'data-dsh-sidechat': 'panel' },
-        h('div', { className: 'dsc-head' },
+      var onListScroll = function (event) {
+        var el = event.target
+        var bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+        stickBottom = bottom
+        setAtBottom(bottom)
+      }
+
+      var jumpToBottom = function () {
+        var list = listRef.current
+        if (list !== null) list.scrollTop = list.scrollHeight
+        stickBottom = true
+        setAtBottom(true)
+      }
+
+      var header = h('div', { className: 'dsc-head' },
+        h('div', { className: 'dsc-brand' },
+          h('span', { className: 'dsc-brand-icon', 'aria-hidden': 'true' }),
+          h('span', { className: 'dsc-brand-name' }, 'DeepSeek')),
+        h('div', { className: 'dsc-model' },
           h('select', {
             className: 'dsc-select',
             value: selectedValue(),
@@ -764,84 +972,164 @@ window.__ModuleLoader__.load({
             title: '选择模型',
             'aria-label': '选择模型',
           }, modelOptions()),
+          chevronIcon()),
+        h('button', {
+          type: 'button',
+          className: 'dsc-iconbtn',
+          onClick: clearChat,
+          title: '新对话',
+          'aria-label': '新对话',
+        }, plusIcon()))
+
+      var composer = h('div', { className: 'dsc-composer' },
+        h('textarea', {
+          className: 'dsc-input',
+          ref: inputRef,
+          value: snap.draft,
+          placeholder: '给 DeepSeek 发送消息',
+          rows: 1,
+          onChange: onInput,
+          onKeyDown: onKeyDown,
+          'aria-label': '给 DeepSeek 发送消息',
+        }),
+        h('div', { className: 'dsc-tools' },
+          h('div', { className: 'dsc-toggles' },
+            h('button', {
+              type: 'button',
+              className: 'dsc-chip' + (snap.deepThink && deepAvailable ? ' on' : ''),
+              onClick: toggleDeep,
+              disabled: !deepAvailable,
+              title: deepAvailable ? '切换深度思考' : '当前模型未提供深度思考档位',
+              'aria-pressed': snap.deepThink && deepAvailable ? 'true' : 'false',
+            }, sparkIcon(), h('span', null, '深度思考')),
+            h('button', {
+              type: 'button',
+              className: 'dsc-chip',
+              disabled: true,
+              title: '当前通道未接入联网搜索',
+            }, globeIcon(), h('span', null, '智能搜索'))),
           h('button', {
             type: 'button',
-            className: 'dsc-btn',
-            onClick: clearChat,
-            title: '清空当前侧栏对话',
-          }, '新对话')
-        ),
-        snap.catalogError !== null
-          ? h('div', { className: 'dsc-catalog' }, '模型列表加载失败：' + snap.catalogError)
-          : null,
-        h('div', { className: 'dsc-list', ref: listRef },
-          hasMessages
-            ? snap.messages.map(function (message, index) {
-              if (message.role === 'user') {
-                return h('div', { key: index, className: 'dsc-user' }, message.content)
-              }
-              return h('div', { key: index, className: 'dsc-bot' },
-                h('div', { className: 'dsc-avatar', 'aria-hidden': 'true' }),
-                h('div', { className: 'dsc-bot-body' },
-                  message.reasoning
-                    ? h('details', { className: 'dsc-think' },
-                      h('summary', null, '深度思考'),
-                      h('div', { className: 'dsc-think-body' }, message.reasoning))
-                    : null,
-                  message.content
-                    ? h('div', { className: 'dsc-rich' }, renderRich(message.content))
-                    : (message.error === undefined ? h('div', { className: 'dsc-hero-sub' }, '正在生成…') : null),
-                  message.error !== undefined
-                    ? h('div', { className: 'dsc-error' }, message.error)
-                    : null
-                )
-              )
-            })
-            : h('div', { className: 'dsc-hero' },
+            className: 'dsc-attach',
+            disabled: true,
+            title: '暂不支持附件',
+            'aria-label': '附件（暂不支持）',
+          }, attachIcon()),
+          snap.streaming
+            ? h('button', {
+              type: 'button',
+              className: 'dsc-send stop',
+              onClick: stopStreaming,
+              title: '停止生成',
+              'aria-label': '停止生成',
+            }, stopIcon())
+            : h('button', {
+              type: 'button',
+              className: 'dsc-send',
+              onClick: submit,
+              disabled: snap.draft.trim() === '',
+              title: '发送',
+              'aria-label': '发送',
+            }, sendIcon())))
+
+      var catalogError = snap.catalogError !== null
+        ? h('div', { className: 'dsc-catalog' }, '模型列表加载失败：' + snap.catalogError)
+        : null
+
+      if (!hasMessages) {
+        return h('div', { className: 'dsc-panel dsc-panel-home', 'data-dsh-sidechat': 'panel' },
+          header,
+          catalogError,
+          h('div', { className: 'dsc-home' },
+            h('div', { className: 'dsc-hero' },
               h('div', { className: 'dsc-logo', 'aria-hidden': 'true' }),
               h('div', { className: 'dsc-hero-title' }, greeting()),
-              h('div', { className: 'dsc-hero-sub' }, '直接提问，或在页面里选中文字后用「插入 / 直接问」带进来。'))
-        ),
-        h('div', { className: 'dsc-composer' },
-          h('textarea', {
-            className: 'dsc-input',
-            ref: inputRef,
-            value: snap.draft,
-            placeholder: '给 DeepSeek 发送消息',
-            rows: 1,
-            onChange: onInput,
-            onKeyDown: onKeyDown,
-            'aria-label': '给 DeepSeek 发送消息',
-          }),
-          h('div', { className: 'dsc-tools' },
-            h('div', { className: 'dsc-toggles' },
-              h('button', {
-                type: 'button',
-                className: 'dsc-chip' + (snap.deepThink && deepAvailable ? ' on' : ''),
-                onClick: toggleDeep,
-                disabled: !deepAvailable,
-                title: deepAvailable ? '切换深度思考' : '当前模型未提供深度思考档位',
-                'aria-pressed': snap.deepThink && deepAvailable ? 'true' : 'false',
-              }, sparkIcon(), h('span', null, '深度思考'))),
-            snap.streaming
-              ? h('button', {
-                type: 'button',
-                className: 'dsc-send stop',
-                onClick: stopStreaming,
-                title: '停止生成',
-                'aria-label': '停止生成',
-              }, stopIcon())
-              : h('button', {
-                type: 'button',
-                className: 'dsc-send',
-                onClick: submit,
-                disabled: snap.draft.trim() === '',
-                title: '发送',
-                'aria-label': '发送',
-              }, sendIcon())
-          )
-        )
-      )
+              h('div', { className: 'dsc-hero-sub' }, '直接提问，或在页面里选中文字后用「插入 / 直接问」带进来。')),
+            composer))
+      }
+
+      return h('div', { className: 'dsc-panel', 'data-dsh-sidechat': 'panel' },
+        header,
+        catalogError,
+        h('div', { className: 'dsc-list', ref: listRef, onScroll: onListScroll },
+          snap.messages.map(function (message, index) {
+            if (message.role === 'user') {
+              return h('div', { key: index, className: 'dsc-user' }, message.content)
+            }
+            var last = index === snap.messages.length - 1
+            return h('div', { key: index, className: 'dsc-bot' },
+              h('div', { className: 'dsc-avatar', 'aria-hidden': 'true' }),
+              h('div', { className: 'dsc-bot-body' },
+                message.reasoning
+                  ? h('details', { className: 'dsc-think' },
+                    h('summary', null, '深度思考'),
+                    h('div', { className: 'dsc-think-body' }, message.reasoning))
+                  : null,
+                message.content
+                  ? h('div', { className: 'dsc-rich' }, renderRich(message.content))
+                  : (message.error === undefined ? h('div', { className: 'dsc-hero-sub' }, '正在生成…') : null),
+                last && snap.streaming
+                  ? h('div', { className: 'dsc-typing' },
+                    h('span', { className: 'dsc-dot' }),
+                    h('span', { className: 'dsc-dot' }),
+                    h('span', { className: 'dsc-dot' }))
+                  : null,
+                message.error !== undefined
+                  ? h('div', { className: 'dsc-error' }, message.error)
+                  : null,
+                h('div', { className: 'dsc-actions' },
+                  message.content
+                    ? h('button', {
+                      type: 'button',
+                      className: 'dsc-action',
+                      title: '复制回答',
+                      'aria-label': '复制回答',
+                      onClick: function () {
+                        copyText(message.content).catch(function () {})
+                      },
+                    }, copyIcon())
+                    : null,
+                  last && !snap.streaming
+                    ? h('button', {
+                      type: 'button',
+                      className: 'dsc-action',
+                      title: '重新生成',
+                      'aria-label': '重新生成',
+                      onClick: function () { regenerate(index) },
+                    }, retryIcon())
+                    : null)
+              ))
+          })),
+        atBottom
+          ? null
+          : h('button', {
+            type: 'button',
+            className: 'dsc-scroll',
+            onClick: jumpToBottom,
+            title: '回到底部',
+            'aria-label': '回到底部',
+          }, downIcon()),
+        composer)
+    }
+
+    /** 左侧栏入口：点击打开/聚焦右侧栏对话。 */
+    function openFromEntry() {
+      state.focusPending = true
+      emit()
+      openPanel()
+    }
+
+    function SidebarEntry(props) {
+      var wide = !!(props && props.wide)
+      return h('button', {
+        type: 'button',
+        className: 'dsc-entry' + (wide ? ' dsc-entry-wide' : ''),
+        onClick: openFromEntry,
+        title: TITLE,
+        'aria-label': '打开侧栏对话',
+      },
+      h('span', { className: 'dsc-entry-icon', 'aria-hidden': 'true' }),
+      wide ? h('span', { className: 'dsc-entry-label' }, TITLE) : null)
     }
 
     // ── 插件体 ──────────────────────────────────────────────────────────────
@@ -880,6 +1168,15 @@ window.__ModuleLoader__.load({
             }],
           })
         }, 'dsh-sidechat: tab type')
+
+        ctx.effect(function () {
+          return ctx.slots.inject('sidebar.footer.action', function () {
+            return ctx.slots.register({
+              name: 'sidebar.footer.action',
+              id: 'sidechat',
+            }, SidebarEntry)
+          })
+        }, 'dsh-sidechat: sidebar entry')
 
         ctx.effect(function () {
           return ctx.slots.inject('sidebar.right.pane.tab', function () {

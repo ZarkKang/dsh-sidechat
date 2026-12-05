@@ -189,10 +189,13 @@ test('注册右侧栏 tab 类型、tab body 与全局浮层', async () => {
   assert.equal(defs[0].title(), '侧栏对话')
   assert.equal(defs[0].guide[0].title(), '侧栏对话')
 
-  assert.deepEqual(injected, ['sidebar.right.pane.tab'])
-  assert.equal(registered[0].spec.name, 'sidebar.right.pane.tab')
-  assert.equal(registered[0].spec.key, 'dsh-sidechat')
-  assert.equal(typeof registered[0].component, 'function')
+  assert.equal(injected.join(','), 'sidebar.footer.action,sidebar.right.pane.tab')
+  const footer = registered.find((entry) => entry.spec.name === 'sidebar.footer.action')
+  assert.equal(footer.spec.id, 'sidechat')
+  assert.equal(typeof footer.component, 'function')
+  const body = registered.find((entry) => entry.spec.name === 'sidebar.right.pane.tab')
+  assert.equal(body.spec.key, 'dsh-sidechat')
+  assert.equal(typeof body.component, 'function')
 
   assert.equal(environment.body.children.length, 1)
   const bar = environment.body.children[0]
