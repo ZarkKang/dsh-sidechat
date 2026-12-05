@@ -178,7 +178,7 @@ test('注册右侧栏 tab 类型、tab body 与全局浮层', async () => {
   const environment = makeEnvironment()
   const plugin = await loadPlugin(environment)
   assert.equal(plugin.name, 'dsh-sidechat')
-  assert.equal(plugin.inject.join(','), 'slots,sidebarRightTabs,sidebarRight')
+  assert.equal(plugin.inject.join(','), 'slots,sidebarRightTabs,sidebarRight,layout')
 
   const { ctx, defs, registered, injected, opened } = makeContext()
   plugin.apply(ctx)
@@ -189,7 +189,14 @@ test('注册右侧栏 tab 类型、tab body 与全局浮层', async () => {
   assert.equal(defs[0].title(), '侧栏对话')
   assert.equal(defs[0].guide[0].title(), '侧栏对话')
 
-  assert.equal(injected.join(','), 'sidebar.footer.action,sidebar.right.pane.tab')
+  assert.equal(injected.join(','), 'main,sidebar.panellist,sidebar.footer.action,sidebar.right.pane.tab')
+  const main = registered.find((entry) => entry.spec.name === 'main')
+  assert.equal(main.spec.key, 'web-qa')
+  assert.equal(typeof main.component, 'function')
+  const nav = registered.find((entry) => entry.spec.name === 'sidebar.panellist')
+  assert.equal(nav.spec.id, 'web-qa')
+  assert.equal(nav.spec.label(), '网页速答')
+  assert.equal(typeof nav.component, 'function')
   const footer = registered.find((entry) => entry.spec.name === 'sidebar.footer.action')
   assert.equal(footer.spec.id, 'sidechat')
   assert.equal(typeof footer.component, 'function')
@@ -231,7 +238,7 @@ test('选中文字后浮出浮层，点「插入」写入草稿并打开面板',
   assert.equal(bar.style.display, 'none')
 
   const saved = JSON.parse(environment.stored.at(-1))
-  assert.equal(saved.draft, '> 第一行\n> 第二行')
+  assert.equal(saved.conversations[0].draft, '> 第一行\n> 第二行')
 })
 
 test('选中文字后点「直接问」打开面板并排队一个问题', async () => {

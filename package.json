@@ -1,7 +1,7 @@
 {
   "name": "dsh-sidechat",
-  "version": "0.1.1",
-  "description": "DSH 右侧栏对话面板：复用宿主已登录的 DeepSeek 账号与模型，页面选中文字可浮出「插入 / 直接问」。",
+  "version": "0.2.0",
+  "description": "DSH 网页速答面板：左侧栏入口 + 本地会话历史，复用宿主已登录的 DeepSeek 账号，页面选中文字可浮出「插入 / 直接问」。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -28,7 +28,8 @@
     "deepseek",
     "harness",
     "chat",
-    "sidebar"
+    "sidebar",
+    "history"
   ],
   "author": "ZarkKang",
   "license": "MIT",
