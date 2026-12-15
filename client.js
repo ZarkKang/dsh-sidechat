@@ -1109,7 +1109,9 @@ window.__ModuleLoader__.load({
       '.dsc-preset select{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;max-width:104px;padding:0;outline:none;cursor:pointer;text-overflow:ellipsis;}',
       '.dsc-preset .dsc-chevron{right:6px;width:11px;height:11px;margin-top:-5.5px;}',
       '.dsc-chat.is-side .dsc-preset{padding-right:20px;}',
-      '.dsc-chat.is-side .dsc-preset select{max-width:84px;}',
+      '.dsc-chat.is-side .dsc-preset select{max-width:62px;}',
+      // 右侧栏很窄：药丸放不下时裁掉，而不是把发送键挤出可见区。
+      '.dsc-chat.is-side .dsc-chips{gap:5px;overflow:hidden;}',
       '.dsc-chat.is-side .dsc-chip{height:28px;padding:0 9px;font-size:12px;gap:4px;}',
       '.dsc-chat.is-side .dsc-chip svg{width:12px;height:12px;}',
       '.dsc-right{display:flex;align-items:center;gap:6px;flex:0 0 auto;}',
