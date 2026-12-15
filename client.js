@@ -45,6 +45,9 @@ window.__ModuleLoader__.load({
       model: null,
       catalog: null,
       catalogError: null,
+      presets: null,
+      presetsAvailable: false,
+      presetsError: null,
       deepThink: false,
       streaming: false,
       streamingId: null,
@@ -62,6 +65,7 @@ window.__ModuleLoader__.load({
     var noticeTimer = 0
     var abortController = null
     var catalogLoading = false
+    var presetsLoading = false
     var submitLock = false
     /** 是否停在列表底部：决定流式输出时要不要自动跟随。 */
     var stickBottom = true
@@ -78,6 +82,7 @@ window.__ModuleLoader__.load({
         createdAt: now,
         updatedAt: now,
         draft: '',
+        preset: null,
         messages: [],
       }
     }
@@ -95,6 +100,7 @@ window.__ModuleLoader__.load({
         createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
         updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
         draft: typeof raw.draft === 'string' ? raw.draft : '',
+        preset: typeof raw.preset === 'string' && raw.preset !== '' ? raw.preset : null,
         messages: messages.slice(-MAX_MESSAGES),
       }
     }
@@ -196,6 +202,7 @@ window.__ModuleLoader__.load({
                   createdAt: conv.createdAt,
                   updatedAt: conv.updatedAt,
                   draft: conv.draft,
+                  preset: conv.preset,
                   messages: conv.messages.slice(-MAX_MESSAGES),
                 }
               }),
@@ -297,6 +304,13 @@ window.__ModuleLoader__.load({
     function deleteConversation(id) {
       if (findConversation(id) === null) return
       if (state.streamingId === id) stopStreaming()
+      // 让宿主把这条会话背后可能存在的预设 Agent 一起拆掉。
+      fetch(API + '/close', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ conversationId: id }),
+      }).catch(function () {})
       state.conversations = state.conversations.filter(function (conv) { return conv.id !== id })
       if (state.conversations.length === 0) {
         var fresh = createConversation()
@@ -422,6 +436,8 @@ window.__ModuleLoader__.load({
           provider: state.provider,
           model: state.model,
           reasoningEffort: reasoningEffort(),
+          conversationId: conv.id,
+          preset: conv.preset || undefined,
         }),
       })
         .then(function (response) {
@@ -667,6 +683,81 @@ window.__ModuleLoader__.load({
       catalogLoading = false
       loadCatalog()
       emit()
+    }
+
+    /** 拉取宿主的 Agent 预设目录；拿不到就只保留「不使用预设」。 */
+    function loadPresets() {
+      if (presetsLoading || state.presets !== null) return
+      presetsLoading = true
+      fetch(API + '/presets', { credentials: 'same-origin' })
+        .then(function (response) {
+          if (!response.ok) throw new Error('HTTP ' + response.status)
+          return response.json()
+        })
+        .then(function (body) {
+          state.presets = Array.isArray(body && body.presets) ? body.presets : []
+          state.presetsAvailable = !!(body && body.available)
+          state.presetsError = body && body.error ? String(body.error) : null
+        })
+        .catch(function (error) {
+          state.presets = []
+          state.presetsAvailable = false
+          state.presetsError = (error && error.message) || String(error)
+        })
+        .then(function () {
+          presetsLoading = false
+          emit()
+        })
+    }
+
+    /** 找到当前会话选中的预设记录。 */
+    function findPreset(id) {
+      if (state.presets === null || !id) return null
+      for (var i = 0; i < state.presets.length; i += 1) {
+        if (state.presets[i].id === id) return state.presets[i]
+      }
+      return null
+    }
+
+    /** 切换当前会话使用的预设；空字符串表示回到纯模型对话。 */
+    function pickPreset(conv, value) {
+      var next = String(value || '')
+      conv.preset = next === '' ? null : next
+      save()
+      emit()
+    }
+
+    function presetOptions(conv) {
+      var options = [h('option', { key: 'none', value: '' }, '不使用预设')]
+      var list = state.presets || []
+      var seen = false
+      list.forEach(function (preset) {
+        if (preset.id === conv.preset) seen = true
+        var label = preset.name || preset.id
+        if (preset.broken) label += '（不可用）'
+        options.push(h('option', {
+          key: preset.id,
+          value: preset.id,
+          title: preset.description || preset.id,
+        }, label))
+      })
+      if (conv.preset && !seen) {
+        options.push(h('option', { key: 'missing', value: conv.preset }, conv.preset + '（不可用）'))
+      }
+      if (list.length === 0) {
+        options.push(h('option', { key: 'empty', value: '', disabled: true }, '没有读取到预设'))
+      }
+      return options
+    }
+
+    function presetTitle(conv) {
+      if (state.presetsError) return '预设目录读取失败：' + state.presetsError
+      if (!conv.preset) return '使用普通模型对话（不加载预设的工具与提示词）'
+      var preset = findPreset(conv.preset)
+      if (preset === null) return conv.preset
+      var text = preset.name || preset.id
+      if (preset.description) text += ' · ' + preset.description
+      return text
     }
 
     function selectedValue() {
@@ -1014,6 +1105,11 @@ window.__ModuleLoader__.load({
       '.dsc-chip.is-on{color:var(--dsw-alias-brand-primary,#3f5ce0);border-color:var(--dsw-alias-brand-primary,#93a4ff);background:rgba(77,107,254,.08);}',
       '.dsc-chip:disabled{opacity:.4;cursor:default;}',
       '.dsc-chip svg{width:14px;height:14px;}',
+      '.dsc-preset{position:relative;padding-right:22px;cursor:pointer;}',
+      '.dsc-preset select{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;max-width:104px;padding:0;outline:none;cursor:pointer;text-overflow:ellipsis;}',
+      '.dsc-preset .dsc-chevron{right:6px;width:11px;height:11px;margin-top:-5.5px;}',
+      '.dsc-chat.is-side .dsc-preset{padding-right:20px;}',
+      '.dsc-chat.is-side .dsc-preset select{max-width:84px;}',
       '.dsc-chat.is-side .dsc-chip{height:28px;padding:0 9px;font-size:12px;gap:4px;}',
       '.dsc-chat.is-side .dsc-chip svg{width:12px;height:12px;}',
       '.dsc-right{display:flex;align-items:center;gap:6px;flex:0 0 auto;}',
@@ -1460,6 +1556,17 @@ window.__ModuleLoader__.load({
         }),
         h('div', { className: 'dsc-tools' },
           h('div', { className: 'dsc-chips' },
+            h('label', {
+              className: 'dsc-chip dsc-preset' + (conv.preset ? ' is-on' : ''),
+              title: presetTitle(conv),
+            },
+            '预设',
+            h('select', {
+              value: conv.preset || '',
+              'aria-label': '选择 Agent 预设',
+              onChange: function (event) { pickPreset(conv, event.target.value) },
+            }, presetOptions(conv)),
+            chevronIcon()),
             h('button', {
               type: 'button',
               className: 'dsc-chip' + (snap.deepThink ? ' is-on' : ''),
@@ -1523,6 +1630,7 @@ window.__ModuleLoader__.load({
         if (!loadedRef.current) {
           loadedRef.current = true
           loadCatalog()
+          loadPresets()
         }
       }, [])
 

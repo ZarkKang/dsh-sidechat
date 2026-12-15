@@ -20,6 +20,8 @@ import { fileURLToPath } from 'node:url'
 const BASE = '/plugins/dsh-sidechat'
 const MODELS_PATH = `${BASE}/api/models`
 const CHAT_PATH = `${BASE}/api/chat`
+const PRESETS_PATH = `${BASE}/api/presets`
+const CLOSE_PATH = `${BASE}/api/close`
 const LOGO_PATH = `${BASE}/api/logo.svg`
 
 /** 仓库自带的 DeepSeek 鲸鱼标记（与 DSH 前端同一资产）。 */
@@ -36,6 +38,54 @@ const SYSTEM_PROMPT = [
   '回答要简洁、直接，默认使用中文（用户使用其他语言时跟随用户）。',
   '用户可能把界面上选中的文字发给你，请在回答中结合这段内容。',
 ].join('\n')
+
+/** 一个面板会话最多同时保留几个 Agent（超出后按最久未用拆掉）。 */
+const MAX_AGENT_SESSIONS = 6
+/** 走预设时单轮的最长等待：预设可能带工具，卡住时要能主动收尾。 */
+const AGENT_TURN_TIMEOUT_MS = 120000
+/** 预设 id 的合法形状：只允许标识符字符，避免拼进会话元数据时出问题。 */
+const PRESET_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 历史对话压成一段纯文本：走预设时新会话拿不到旧会话的持久历史，
+ * 用一条注入消息把上下文补回去（不唤醒驱动器，落在下一个步骤）。
+ * @param {Array<{role: string, content: string}>} turns 除最后一条以外的历史
+ * @returns {string} 供模型阅读的历史记录
+ */
+export const renderHistory = (turns) => {
+  const lines = []
+  for (const turn of turns) {
+    const text = typeof turn?.content === 'string' ? turn.content.trim() : ''
+    if (text === '') continue
+    lines.push(`${turn.role === 'assistant' ? '助手' : '用户'}：${text}`)
+  }
+  if (lines.length === 0) return ''
+  return [
+    '以下是这段对话此前的记录，仅供参考，不要复述，也不要把它当成新的用户请求：',
+    '',
+    ...lines,
+  ].join('\n')
+}
+
+/**
+ * 把注册表返回的预设整理成面板需要的形状。
+ * @param {unknown} roster `remoteExportList()` 的返回值
+ * @returns {Array<{id: string, name: string, description: string, isDefault: boolean, broken: string | null}>}
+ */
+export const describePresets = (roster) => {
+  const list = Array.isArray(roster?.presets) ? roster.presets : []
+  return list
+    .filter((row) => row !== null && typeof row === 'object' && typeof row.id === 'string')
+    .map((row) => ({
+      id: row.id,
+      name: typeof row.name === 'string' && row.name !== '' ? row.name : row.id,
+      description: typeof row.description === 'string' ? row.description : '',
+      isDefault: row.isDefault === true,
+      broken: typeof row.broken === 'string' ? row.broken : null,
+    }))
+}
 
 /** 写一个 JSON 响应；所有控制面接口共用。 */
 const sendJson = (res, status, body) => {
@@ -188,6 +238,231 @@ export function apply(ctx) {
     return { provider, model }
   }
 
+  // ── 预设（Agent 运行）──────────────────────────────────────────────────────
+
+  /** 面板会话 id → 这个会话复用的 DSH Agent，走预设时才建立。 */
+  const agentSessions = new Map()
+
+  /** 宿主是否具备按预设运行 Agent 的能力（缺任一服务就退回纯模型调用）。 */
+  const agentRuntime = () => {
+    const agents = ctx.get('agents')
+    const presets = ctx.get('agentPresets')
+    if (agents === undefined || presets === undefined) return undefined
+    return { agents, presets }
+  }
+
+  /**
+   * 拆掉一个面板会话对应的 Agent。
+   * Agent 的会话是 `origin: 'side'`，不会出现在宿主会话列表里，拆掉即可回收。
+   * @param {string} conversationId 面板会话 id
+   */
+  const disposeAgent = async (conversationId) => {
+    const entry = agentSessions.get(conversationId)
+    if (entry === undefined) return
+    agentSessions.delete(conversationId)
+    try {
+      await entry.handle.dispose()
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-sidechat: dispose agent failed: ${errorMessage(error)}`)
+    }
+  }
+
+  /** 超过上限时先拆最久没用到的那个，避免面板开很多会话后挂着大量 Agent。 */
+  const trimAgentSessions = async () => {
+    while (agentSessions.size > MAX_AGENT_SESSIONS) {
+      const oldest = agentSessions.keys().next()
+      if (oldest.done === true) return
+      await disposeAgent(oldest.value)
+    }
+  }
+
+  const presetsHandler = async (req, res) => {
+    if (!isLocalTrusted(req, ctx.webServer.getOrigin())) {
+      sendJson(res, 403, { error: { message: 'dsh-sidechat: untrusted origin' } })
+      return
+    }
+    const runtime = agentRuntime()
+    if (runtime === undefined) {
+      sendJson(res, 200, { available: false, presets: [] })
+      return
+    }
+    try {
+      const roster = await runtime.presets.remoteExportList()
+      sendJson(res, 200, { available: true, presets: describePresets(roster) })
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-sidechat: list presets failed: ${errorMessage(error)}`)
+      sendJson(res, 200, { available: false, presets: [], error: '预设目录读取失败' })
+    }
+  }
+
+  const closeHandler = async (req, res) => {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: { message: 'dsh-sidechat: method not allowed' } })
+      return
+    }
+    if (!isLocalTrusted(req, ctx.webServer.getOrigin())) {
+      sendJson(res, 403, { error: { message: 'dsh-sidechat: untrusted origin' } })
+      return
+    }
+    let payload
+    try {
+      payload = JSON.parse((await readBody(req, 4096)).toString('utf8'))
+    } catch {
+      sendJson(res, 400, { error: { message: '请求格式不正确' } })
+      return
+    }
+    const conversationId = typeof payload?.conversationId === 'string' ? payload.conversationId : ''
+    if (conversationId !== '') await disposeAgent(conversationId)
+    sendJson(res, 200, { ok: true })
+  }
+
+  /**
+   * 用一个预设跑一轮：建（或复用）一个 side 会话，把用户消息送进 Agent，
+   * 把流式增量转发成 SSE。
+   * @param {object} input 本次请求的上下文
+   * @param {string} input.conversationId 面板会话 id
+   * @param {string} input.preset 预设 id
+   * @param {string} input.provider provider 路由
+   * @param {string} input.model 模型 id
+   * @param {string | undefined} input.reasoningEffort 推理档位
+   * @param {Array<{role: string, content: string}>} input.turns 面板里的完整消息
+   * @param {(event: object) => void} input.send SSE 发送函数
+   * @param {AbortController} input.controller 浏览器断开的信号
+   */
+  const runPresetTurn = async ({
+    conversationId,
+    preset,
+    provider,
+    model,
+    reasoningEffort,
+    turns,
+    send,
+    controller,
+  }) => {
+    const runtime = agentRuntime()
+    if (runtime === undefined) {
+      send({ type: 'error', code: 'NO_RUNTIME', message: '宿主没有提供 Agent 预设能力' })
+      return
+    }
+
+    let entry = agentSessions.get(conversationId)
+    // 会话里换预设：Agent 一旦开跑就锁定组合，只能换一个新的 side 会话。
+    if (entry !== undefined && entry.preset !== preset) {
+      await disposeAgent(conversationId)
+      entry = undefined
+    }
+
+    if (entry === undefined) {
+      const agentOptions = { provider, model }
+      if (reasoningEffort !== undefined) agentOptions.reasoningEffort = reasoningEffort
+      try {
+        const handle = await runtime.agents.create({
+          sessionId: `sidechat-${randomUUID()}`,
+          agentOptions,
+          // side 会话不进宿主的会话列表，也不会被自动恢复。
+          meta: { origin: 'side', agentPreset: preset },
+          setup: async (agentCtx) => {
+            await runtime.presets.mount(agentCtx, preset)
+          },
+        })
+        entry = { handle, preset, seeded: false }
+        agentSessions.set(conversationId, entry)
+        await trimAgentSessions()
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-sidechat: create preset agent failed: ${errorMessage(error)}`)
+        const publicMessage = publicError(error)
+        send({ type: 'error', code: publicMessage.code, message: `预设启动失败：${publicMessage.message}` })
+        return
+      }
+    }
+
+    const agent = entry.handle.agent
+    let gotText = false
+    const onStream = (payload) => {
+      if (payload?.agent !== agent) return
+      const frame = payload.frame
+      if (frame === null || typeof frame !== 'object' || frame.type !== 'chunk') return
+      const chunk = frame.chunk
+      if (chunk === null || typeof chunk !== 'object') return
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+        gotText = true
+        send({ type: 'delta', text: chunk.text })
+        return
+      }
+      if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string' && chunk.text !== '') {
+        send({ type: 'reasoning', text: chunk.text })
+      }
+    }
+    const off = (() => {
+      if (typeof ctx.on !== 'function') return undefined
+      try {
+        return ctx.on('agent/assistant-stream', onStream)
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-sidechat: subscribe stream failed: ${errorMessage(error)}`)
+        return undefined
+      }
+    })()
+
+    const abort = () => {
+      try {
+        agent.cancel({ kind: 'user' })
+      } catch (error) {
+        ctx.logger?.warn?.(`dsh-sidechat: cancel agent failed: ${errorMessage(error)}`)
+      }
+    }
+    controller.signal.addEventListener('abort', abort, { once: true })
+
+    let timer
+    try {
+      // 新会话拿不到面板里的旧历史：用一次注入补上，不唤醒驱动器。
+      if (!entry.seeded) {
+        entry.seeded = true
+        const history = renderHistory(turns.slice(0, -1))
+        if (history !== '') {
+          agent.inject({ content: [{ type: 'text', text: history }], source: { kind: 'dsh-sidechat' } })
+        }
+      }
+
+      const last = turns[turns.length - 1]
+      const text = typeof last?.content === 'string' ? last.content : ''
+      await agent.followup({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+
+      // followup 之后的驱动器接手是异步的：先等到 running，再等完全停稳。
+      for (let i = 0; i < 50 && agent.status !== 'running'; i += 1) await sleep(20)
+
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), AGENT_TURN_TIMEOUT_MS)
+        timer.unref?.()
+      })
+      const aborted = new Promise((resolve) => {
+        controller.signal.addEventListener('abort', () => resolve('aborted'), { once: true })
+      })
+      const outcome = await Promise.race([agent.whenIdle().then(() => 'idle'), timeout, aborted])
+
+      if (outcome === 'timeout') {
+        ctx.logger?.warn?.(`dsh-sidechat: preset turn timed out (${preset})`)
+        abort()
+        await disposeAgent(conversationId)
+        send({ type: 'error', code: 'TIMEOUT', message: '预设响应超时（可能在等待工具审批），已停止本次请求' })
+        return
+      }
+      if (outcome === 'aborted') return
+      if (!gotText) {
+        send({ type: 'error', code: 'EMPTY', message: '预设执行结束但没有返回文本内容' })
+        return
+      }
+      send({ type: 'done' })
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-sidechat: preset turn failed: ${errorMessage(error)}`)
+      const publicMessage = publicError(error)
+      send({ type: 'error', code: publicMessage.code, message: `预设执行失败：${publicMessage.message}` })
+    } finally {
+      clearTimeout(timer)
+      controller.signal.removeEventListener('abort', abort)
+      if (typeof off === 'function') off()
+    }
+  }
+
   // ── 模型目录 ──────────────────────────────────────────────────────────────
 
   const modelsHandler = async (_req, res) => {
@@ -289,6 +564,19 @@ export function apply(ctx) {
       && /^[a-zA-Z0-9_-]{1,40}$/.test(payload.reasoningEffort)
       ? payload.reasoningEffort
       : undefined
+    const conversationId = typeof payload?.conversationId === 'string' && payload.conversationId !== ''
+      ? payload.conversationId.slice(0, 80)
+      : 'default'
+    const preset = typeof payload?.preset === 'string' && PRESET_ID_PATTERN.test(payload.preset)
+      ? payload.preset
+      : ''
+    const turns = (Array.isArray(payload?.messages) ? payload.messages : [])
+      .slice(-MAX_HISTORY)
+      .map((turn) => ({
+        role: turn?.role === 'assistant' ? 'assistant' : 'user',
+        content: typeof turn?.content === 'string' ? turn.content : '',
+      }))
+      .filter((turn) => turn.content !== '')
 
     // 浏览器断开（关闭面板、点“停止”）就中断上游调用，不留悬挂连接。
     const controller = new AbortController()
@@ -306,6 +594,25 @@ export function apply(ctx) {
       if (!res.writableEnded && !res.destroyed) {
         res.write(`data: ${JSON.stringify(event)}\n\n`)
       }
+    }
+
+    // 选了预设且宿主具备 Agent 能力：按预设组合跑一轮；否则维持纯模型对话。
+    if (preset !== '' && agentRuntime() !== undefined) {
+      try {
+        await runPresetTurn({
+          conversationId,
+          preset,
+          provider,
+          model,
+          reasoningEffort,
+          turns,
+          send,
+          controller,
+        })
+      } finally {
+        res.end()
+      }
+      return
     }
 
     let finished = false
@@ -356,12 +663,21 @@ export function apply(ctx) {
     const disposers = [
       ctx.webServer.register({ kind: 'exact', path: MODELS_PATH, handler: modelsHandler }),
       ctx.webServer.register({ kind: 'exact', path: CHAT_PATH, handler: chatHandler }),
+      ctx.webServer.register({ kind: 'exact', path: PRESETS_PATH, handler: presetsHandler }),
+      ctx.webServer.register({ kind: 'exact', path: CLOSE_PATH, handler: closeHandler }),
       ctx.webServer.register({ kind: 'exact', path: LOGO_PATH, handler: logoHandler }),
     ]
     return () => {
       for (const dispose of disposers) dispose()
     }
   }, 'dsh-sidechat: routes')
+
+  // 插件卸载（DSH 退出、热重载）时把还挂着的 Agent 一起拆掉。
+  ctx.effect(() => () => {
+    for (const conversationId of [...agentSessions.keys()]) {
+      void disposeAgent(conversationId)
+    }
+  }, 'dsh-sidechat: agents')
 
   ctx.logger?.info?.(`dsh-sidechat: api ready at ${BASE}/api`)
 }
