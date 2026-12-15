@@ -35,6 +35,8 @@ window.__ModuleLoader__.load({
     var LEGACY_KEY = 'dsh.sidechat.v1'
     var MAX_MESSAGES = 160
     var MAX_CONVERSATIONS = 50
+    /** 侧边对话默认使用的 DSH 预设；宿主没有这个预设时回退到注册表默认项。 */
+    var DEFAULT_PRESET = 'chat'
 
     // ── 模块级 store ────────────────────────────────────────────────────────
 
@@ -68,6 +70,8 @@ window.__ModuleLoader__.load({
     var presetsLoading = false
     /** 预设读取失败只提示一次，避免每次开面板都弹。 */
     var presetNoticeShown = false
+    /** 当前实际可用的默认预设（目录读不到时为 null）。 */
+    var defaultPresetId = DEFAULT_PRESET
     var submitLock = false
     /** 是否停在列表底部：决定流式输出时要不要自动跟随。 */
     var stickBottom = true
@@ -84,7 +88,8 @@ window.__ModuleLoader__.load({
         createdAt: now,
         updatedAt: now,
         draft: '',
-        preset: null,
+        preset: defaultPresetId,
+        presetTouched: false,
         messages: [],
       }
     }
@@ -96,13 +101,20 @@ window.__ModuleLoader__.load({
           && (message.role === 'user' || message.role === 'assistant')
           && typeof message.content === 'string'
       }) : []
+      // 没有记录预设（老数据）时按默认预设；显式选过「不使用预设」的保持 none。
+      var preset = typeof raw.preset === 'string' && raw.preset !== ''
+        ? raw.preset
+        : raw.presetTouched === true
+          ? null
+          : DEFAULT_PRESET
       return {
         id: raw.id,
         title: typeof raw.title === 'string' && raw.title !== '' ? raw.title : '新对话',
         createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
         updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
         draft: typeof raw.draft === 'string' ? raw.draft : '',
-        preset: typeof raw.preset === 'string' && raw.preset !== '' ? raw.preset : null,
+        preset: preset,
+        presetTouched: raw.presetTouched === true,
         messages: messages.slice(-MAX_MESSAGES),
       }
     }
@@ -205,6 +217,7 @@ window.__ModuleLoader__.load({
                   updatedAt: conv.updatedAt,
                   draft: conv.draft,
                   preset: conv.preset,
+                  presetTouched: conv.presetTouched === true,
                   messages: conv.messages.slice(-MAX_MESSAGES),
                 }
               }),
@@ -702,11 +715,14 @@ window.__ModuleLoader__.load({
           state.presets = Array.isArray(body && body.presets) ? body.presets : []
           state.presetsAvailable = !!(body && body.available)
           state.presetsError = body && (body.detail || body.error) ? String(body.detail || body.error) : null
+          applyDefaultPreset()
         })
         .catch(function (error) {
           state.presets = []
           state.presetsAvailable = false
           state.presetsError = (error && error.message) || String(error)
+          // 读不到目录就退回纯模型对话，避免把不可用的预设带进请求。
+          defaultPresetId = null
         })
         .then(function () {
           presetsLoading = false
@@ -717,6 +733,44 @@ window.__ModuleLoader__.load({
           }
           emit()
         })
+    }
+
+    /**
+     * 让「默认预设」跟随宿主实际目录：
+     * 有 chat 就用 chat；没有就用宿主标记的默认项，再没有就用第一个可用项。
+     * 只调整用户没手动选过、且还没开聊的空会话。
+     */
+    function applyDefaultPreset() {
+      var list = state.presets
+      if (!Array.isArray(list) || list.length === 0) {
+        defaultPresetId = null
+        return
+      }
+      var ids = list.map(function (preset) { return preset.id })
+      var preferred = DEFAULT_PRESET
+      if (ids.indexOf(preferred) < 0) {
+        var fallback = null
+        var i
+        for (i = 0; i < list.length; i += 1) {
+          if (list[i].isDefault === true && list[i].broken !== true) { fallback = list[i]; break }
+        }
+        if (fallback === null) {
+          for (i = 0; i < list.length; i += 1) {
+            if (list[i].broken !== true) { fallback = list[i]; break }
+          }
+        }
+        preferred = fallback === null ? null : fallback.id
+      }
+      defaultPresetId = preferred
+      var changed = false
+      state.conversations.forEach(function (conv) {
+        if (conv.presetTouched === true) return
+        if (conv.messages.length > 0) return
+        if (conv.preset === preferred) return
+        conv.preset = preferred
+        changed = true
+      })
+      if (changed) save()
     }
 
     /** 找到当前会话选中的预设记录。 */
@@ -732,6 +786,7 @@ window.__ModuleLoader__.load({
     function pickPreset(conv, value) {
       var next = String(value || '')
       conv.preset = next === '' ? null : next
+      conv.presetTouched = true
       save()
       emit()
     }
