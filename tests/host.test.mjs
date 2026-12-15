@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { apply, describePresets, renderHistory, toProviderMessages } from '../index.js'
+import { apply, describePresets, lastAssistantText, renderHistory, toProviderMessages } from '../index.js'
 
 /** 一个最小的宿主：只提供 index.js 用到的契约（register / getOrigin / llm / 可选的 Agent 预设）。 */
 function fakeHost({ stream, runtime }) {
@@ -287,6 +287,22 @@ test('describePresets 归一化注册表返回值', () => {
   })
   assert.equal(rows[1].name, 'chat')
   assert.equal(rows[1].isDefault, false)
+})
+
+test('lastAssistantText 取最后一条有文本的 assistant 消息', () => {
+  const events = [
+    { type: 'user/message', data: {} },
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '第一轮' }] } } },
+    {
+      type: 'assistant/message',
+      data: { message: { content: [{ type: 'reasoning', text: '想一想' }, { type: 'text', text: '第二轮' }] } },
+    },
+  ]
+  assert.equal(lastAssistantText(events), '第二轮')
+  assert.equal(lastAssistantText(undefined), '')
+  assert.equal(lastAssistantText([
+    { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '   ' }] } } },
+  ]), '')
 })
 
 test('renderHistory 只拼接非空消息', () => {

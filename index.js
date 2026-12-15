@@ -70,6 +70,48 @@ export const renderHistory = (turns) => {
 }
 
 /**
+ * 从会话日志里取最后一条 assistant 文本。
+ * 流式事件偶尔收不到（或被 scope 过滤掉），用它能兜住「其实有回答」的情况。
+ * @param {unknown} events 会话事件数组
+ * @returns {string} 文本；没有则空串
+ */
+export const lastAssistantText = (events) => {
+  if (!Array.isArray(events)) return ''
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === null || typeof event !== 'object' || event.type !== 'assistant/message') continue
+    const parts = event.data?.message?.content
+    if (!Array.isArray(parts)) continue
+    let text = ''
+    for (const part of parts) {
+      if (part?.type === 'text' && typeof part.text === 'string') text += part.text
+    }
+    if (text.trim() !== '') return text
+  }
+  return ''
+}
+
+/**
+ * 读 agent 会话里的事件；不同版本可能暴露成方法或属性，逐个试。
+ * @param {unknown} agent Agent 实例
+ * @returns {Array<object> | undefined} 事件数组
+ */
+const sessionEventsOf = (agent) => {
+  const session = agent?.session
+  if (session === undefined || session === null) return undefined
+  for (const key of ['transcript', 'events', 'log']) {
+    try {
+      const value = session[key]
+      const list = typeof value === 'function' ? value.call(session) : value
+      if (Array.isArray(list)) return list
+    } catch {
+      // 这个读法不可用：换下一个。
+    }
+  }
+  return undefined
+}
+
+/**
  * 把注册表返回的预设整理成面板需要的形状。
  * @param {unknown} roster `remoteExportList()` 的返回值
  * @returns {Array<{id: string, name: string, description: string, isDefault: boolean, broken: string | null}>}
@@ -397,8 +439,11 @@ export function apply(ctx) {
 
     const agent = entry.handle.agent
     let gotText = false
+    /** 最近一次模型请求失败的原因，用来在空结果时给出可执行的提示。 */
+    let lastFailure
+    const isSameAgent = (payload) => payload?.agent === agent || payload?.agent?.id === agent.id
     const onStream = (payload) => {
-      if (payload?.agent !== agent) return
+      if (isSameAgent(payload) !== true) return
       const frame = payload.frame
       if (frame === null || typeof frame !== 'object' || frame.type !== 'chunk') return
       const chunk = frame.chunk
@@ -412,15 +457,22 @@ export function apply(ctx) {
         send({ type: 'reasoning', text: chunk.text })
       }
     }
-    const off = (() => {
+    // 订阅但不改变行为：返回 undefined 表示交给后续监听器（重试策略）处理。
+    const onRequestError = (payload) => {
+      if (isSameAgent(payload) === true) lastFailure = payload.failure
+      return undefined
+    }
+    const subscribe = (eventName, listener) => {
       if (typeof ctx.on !== 'function') return undefined
       try {
-        return ctx.on('agent/assistant-stream', onStream)
+        return ctx.on(eventName, listener)
       } catch (error) {
-        ctx.logger?.warn?.(`dsh-sidechat: subscribe stream failed: ${errorMessage(error)}`)
+        ctx.logger?.warn?.(`dsh-sidechat: subscribe ${eventName} failed: ${errorMessage(error)}`)
         return undefined
       }
-    })()
+    }
+    const offStream = subscribe('agent/assistant-stream', onStream)
+    const offFailure = subscribe('agent/request-error', onRequestError)
 
     const abort = () => {
       try {
@@ -466,7 +518,23 @@ export function apply(ctx) {
         return
       }
       if (outcome === 'aborted') return
+      // 流式帧没收到时，从会话日志里补最后一轮回答，避免误报空结果。
       if (!gotText) {
+        const recovered = lastAssistantText(sessionEventsOf(agent))
+        if (recovered !== '') {
+          gotText = true
+          send({ type: 'delta', text: recovered })
+        }
+      }
+      if (!gotText) {
+        if (lastFailure !== undefined) {
+          const failure = publicError({
+            code: lastFailure.type ?? lastFailure.code ?? '',
+            message: errorMessage(lastFailure.message ?? ''),
+          })
+          send({ type: 'error', code: failure.code, message: `预设调用模型失败：${failure.message}` })
+          return
+        }
         send({ type: 'error', code: 'EMPTY', message: '预设执行结束但没有返回文本内容' })
         return
       }
@@ -478,7 +546,8 @@ export function apply(ctx) {
     } finally {
       clearTimeout(timer)
       controller.signal.removeEventListener('abort', abort)
-      if (typeof off === 'function') off()
+      if (typeof offStream === 'function') offStream()
+      if (typeof offFailure === 'function') offFailure()
     }
   }
 
