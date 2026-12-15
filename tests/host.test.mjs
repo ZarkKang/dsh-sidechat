@@ -300,12 +300,16 @@ test('renderHistory 只拼接非空消息', () => {
   assert.equal(renderHistory([]), '')
 })
 
-test('GET /presets 在宿主没有预设能力时返回 available=false', async () => {
+test('GET /presets 在宿主没有预设能力时返回 available=false 并说明缺什么', async () => {
   const host = fakeHost({ stream: okStream })
   await withServer(host, async (origin) => {
     const response = await fetch(`${origin}/plugins/dsh-sidechat/api/presets`)
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), { available: false, presets: [] })
+    const body = await response.json()
+    assert.equal(body.available, false)
+    assert.deepEqual(body.presets, [])
+    assert.match(body.detail, /agents/)
+    assert.match(body.detail, /agentPresets/)
   })
 })
 

@@ -243,12 +243,28 @@ export function apply(ctx) {
   /** 面板会话 id → 这个会话复用的 DSH Agent，走预设时才建立。 */
   const agentSessions = new Map()
 
-  /** 宿主是否具备按预设运行 Agent 的能力（缺任一服务就退回纯模型调用）。 */
+  /**
+   * 读一个宿主服务。
+   * 隔离 scope 里读不到时 cordis 可能抛错而不是返回 undefined，这里统一兜住。
+   * @param {string} serviceName 服务名
+   * @returns {unknown} 找到的服务，或 undefined
+   */
+  const lookupService = (serviceName) => {
+    try {
+      return ctx.get(serviceName)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 读取按预设运行所需的服务；缺哪个一并记下来，方便页面显示原因。 */
   const agentRuntime = () => {
-    const agents = ctx.get('agents')
-    const presets = ctx.get('agentPresets')
-    if (agents === undefined || presets === undefined) return undefined
-    return { agents, presets }
+    const agents = lookupService('agents')
+    const presets = lookupService('agentPresets')
+    const missing = []
+    if (agents === undefined) missing.push('agents')
+    if (presets === undefined) missing.push('agentPresets')
+    return { agents, presets, missing }
   }
 
   /**
@@ -282,16 +298,19 @@ export function apply(ctx) {
       return
     }
     const runtime = agentRuntime()
-    if (runtime === undefined) {
-      sendJson(res, 200, { available: false, presets: [] })
+    if (runtime.missing.length > 0) {
+      const detail = `宿主缺少服务：${runtime.missing.join(' / ')}`
+      ctx.logger?.warn?.(`dsh-sidechat: presets unavailable (${detail})`)
+      sendJson(res, 200, { available: false, presets: [], detail })
       return
     }
     try {
       const roster = await runtime.presets.remoteExportList()
       sendJson(res, 200, { available: true, presets: describePresets(roster) })
     } catch (error) {
-      ctx.logger?.warn?.(`dsh-sidechat: list presets failed: ${errorMessage(error)}`)
-      sendJson(res, 200, { available: false, presets: [], error: '预设目录读取失败' })
+      const detail = `预设目录读取失败：${errorMessage(error)}`
+      ctx.logger?.warn?.(`dsh-sidechat: ${detail}`)
+      sendJson(res, 200, { available: false, presets: [], detail })
     }
   }
 
@@ -340,7 +359,7 @@ export function apply(ctx) {
     controller,
   }) => {
     const runtime = agentRuntime()
-    if (runtime === undefined) {
+    if (runtime.missing.length > 0) {
       send({ type: 'error', code: 'NO_RUNTIME', message: '宿主没有提供 Agent 预设能力' })
       return
     }
@@ -597,7 +616,7 @@ export function apply(ctx) {
     }
 
     // 选了预设且宿主具备 Agent 能力：按预设组合跑一轮；否则维持纯模型对话。
-    if (preset !== '' && agentRuntime() !== undefined) {
+    if (preset !== '' && agentRuntime().missing.length === 0) {
       try {
         await runPresetTurn({
           conversationId,

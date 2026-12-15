@@ -66,6 +66,8 @@ window.__ModuleLoader__.load({
     var abortController = null
     var catalogLoading = false
     var presetsLoading = false
+    /** 预设读取失败只提示一次，避免每次开面板都弹。 */
+    var presetNoticeShown = false
     var submitLock = false
     /** 是否停在列表底部：决定流式输出时要不要自动跟随。 */
     var stickBottom = true
@@ -682,12 +684,14 @@ window.__ModuleLoader__.load({
       state.catalogError = null
       catalogLoading = false
       loadCatalog()
+      if (state.presetsError !== null) loadPresets()
       emit()
     }
 
-    /** 拉取宿主的 Agent 预设目录；拿不到就只保留「不使用预设」。 */
+    /** 拉取宿主的 Agent 预设目录；上次失败时允许再次尝试。 */
     function loadPresets() {
-      if (presetsLoading || state.presets !== null) return
+      if (presetsLoading) return
+      if (state.presets !== null && state.presetsError === null) return
       presetsLoading = true
       fetch(API + '/presets', { credentials: 'same-origin' })
         .then(function (response) {
@@ -697,7 +701,7 @@ window.__ModuleLoader__.load({
         .then(function (body) {
           state.presets = Array.isArray(body && body.presets) ? body.presets : []
           state.presetsAvailable = !!(body && body.available)
-          state.presetsError = body && body.error ? String(body.error) : null
+          state.presetsError = body && (body.detail || body.error) ? String(body.detail || body.error) : null
         })
         .catch(function (error) {
           state.presets = []
@@ -706,6 +710,11 @@ window.__ModuleLoader__.load({
         })
         .then(function () {
           presetsLoading = false
+          // 预设读不到时没有可交互的入口，用一次轻提示说明原因。
+          if (state.presetsError !== null && !presetNoticeShown) {
+            presetNoticeShown = true
+            notify('Agent 预设不可用：' + state.presetsError)
+          }
           emit()
         })
     }
@@ -728,26 +737,29 @@ window.__ModuleLoader__.load({
     }
 
     function presetOptions(conv) {
-      var options = [h('option', { key: 'none', value: '' }, '不使用预设')]
+      var options = [{ value: '', label: '不使用预设', title: '普通模型对话，不加载预设的工具与提示词' }]
       var list = state.presets || []
       var seen = false
       list.forEach(function (preset) {
         if (preset.id === conv.preset) seen = true
         var label = preset.name || preset.id
         if (preset.broken) label += '（不可用）'
-        options.push(h('option', {
-          key: preset.id,
+        options.push({
           value: preset.id,
-          title: preset.description || preset.id,
-        }, label))
+          label: label,
+          title: preset.broken || preset.description || preset.id,
+          disabled: !!preset.broken,
+        })
       })
       if (conv.preset && !seen) {
-        options.push(h('option', { key: 'missing', value: conv.preset }, conv.preset + '（不可用）'))
-      }
-      if (list.length === 0) {
-        options.push(h('option', { key: 'empty', value: '', disabled: true }, '没有读取到预设'))
+        options.push({ value: conv.preset, label: conv.preset + '（不可用）', disabled: true })
       }
       return options
+    }
+
+    /** 有预设目录时才显示预设入口；读不到就整块不渲染。 */
+    function hasPresets() {
+      return Array.isArray(state.presets) && state.presets.length > 0
     }
 
     function presetTitle(conv) {
@@ -1017,16 +1029,33 @@ window.__ModuleLoader__.load({
       '.dsc-top-spacer{flex:1;}',
       '.dsc-whale{display:inline-block;flex:0 0 auto;background:currentColor;-webkit-mask:' + WHALE_MASK + ';mask:' + WHALE_MASK + ';}',
 
-      // 模型药丸
-      '.dsc-model{position:relative;display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;height:28px;padding:0 24px 0 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e2e2e6);background:transparent;color:var(--dsw-alias-label-secondary,#4a4a52);}',
-      '.dsc-model:hover{background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.04));}',
-      '.dsc-model select{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:500 12px/1 system-ui,sans-serif;max-width:200px;padding:0;outline:none;cursor:pointer;text-overflow:ellipsis;}',
-      '.dsc-chat.is-side .dsc-model select{max-width:150px;}',
+      // 胶囊按钮与下拉菜单（模型 / 预设共用同一套外形）
+      '.dsc-pill{position:relative;display:inline-flex;flex:0 1 auto;min-width:0;}',
+      '.dsc-pill-btn{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;height:30px;padding:0 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e2e2e6);background:transparent;color:var(--dsw-alias-label-secondary,#4a4a52);font:500 12.5px/1 system-ui,sans-serif;cursor:pointer;transition:background .12s,border-color .12s,color .12s;}',
+      '.dsc-pill-btn:hover{background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.05));border-color:var(--dsw-alias-border-l2-darkmode-thin,#d6d6db);}',
+      '.dsc-pill.is-open .dsc-pill-btn{border-color:var(--dsw-alias-brand-primary,#93a4ff);color:var(--dsw-alias-brand-primary,#3f5ce0);background:rgba(77,107,254,.08);}',
+      '.dsc-pill-prefix{flex:0 0 auto;font-weight:400;opacity:.62;}',
+      '.dsc-pill-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dsc-pill .dsc-chevron{position:static;width:11px;height:11px;margin:0;flex:0 0 auto;opacity:.7;}',
+      '.dsc-model-pill .dsc-pill-btn{max-width:190px;}',
+      '.dsc-chat.is-side .dsc-model-pill .dsc-pill-btn{max-width:132px;height:26px;padding:0 8px;font-size:11.5px;}',      '.dsc-preset .dsc-pill-btn{gap:4px;}',
+      '.dsc-chat.is-side .dsc-preset .dsc-pill-btn{height:26px;padding:0 8px;font-size:11.5px;}',
+      '.dsc-chat.is-side .dsc-preset .dsc-pill-label{max-width:76px;}',
+      '.dsc-menu{position:absolute;top:calc(100% + 6px);left:0;z-index:40;min-width:186px;max-width:min(300px,78vw);max-height:284px;overflow:auto;padding:4px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1,#e6e6ea);background:var(--dsw-alias-bg-base,#fff);box-shadow:0 12px 32px rgba(16,20,35,.18);}',
+      '.dsc-menu.is-up{top:auto;bottom:calc(100% + 6px);}',
+      '.dsc-model-pill .dsc-menu{left:auto;right:0;}',
+      '.dsc-menu-item{display:flex;align-items:center;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary,#1b1c1f);font:400 12.5px/18px system-ui,sans-serif;text-align:left;cursor:pointer;}',
+      '.dsc-menu-item:hover{background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.06));}',
+      '.dsc-menu-item.is-active{color:var(--dsw-alias-brand-primary,#3f5ce0);font-weight:500;}',
+      '.dsc-menu-item.is-disabled{opacity:.45;cursor:default;}',
+      '.dsc-menu-item.is-disabled:hover{background:transparent;}',
+      '.dsc-menu-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dsc-check{flex:0 0 auto;width:13px;height:13px;}',
       '.dsc-chevron{position:absolute;right:7px;top:50%;width:12px;height:12px;margin-top:-6px;pointer-events:none;opacity:.7;}',
 
       // 主体
       '.dsc-body{position:relative;flex:1;min-height:0;display:flex;flex-direction:column;}',
-      '.dsc-home{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;justify-content:safe center;align-items:center;gap:18px;padding:28px 20px 26px;}',
+      '.dsc-home{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;justify-content:safe center;align-items:center;gap:18px;padding:24px 16px 22px;}',
       '.dsc-hero{display:flex;flex-direction:column;align-items:center;gap:9px;text-align:center;padding:0 4px;}',
       '.dsc-hero-mark{width:56px;height:56px;display:block;background:currentColor;-webkit-mask:' + WHALE_MASK + ';mask:' + WHALE_MASK + ';opacity:.92;}',
       '.dsc-chat.is-side .dsc-hero-mark{width:40px;height:40px;}',
@@ -1090,7 +1119,7 @@ window.__ModuleLoader__.load({
       '.dsc-jump svg{width:15px;height:15px;}',
 
       // 输入卡
-      '.dsc-dock{flex:0 0 auto;box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:6px 20px 14px;}',
+      '.dsc-dock{flex:0 0 auto;box-sizing:border-box;width:100%;max-width:780px;margin:0 auto;padding:6px 16px 14px;}',
       '.dsc-chat.is-side .dsc-dock{padding:4px 10px 10px;max-width:none;}',
       '.dsc-composer{width:100%;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2-darkmode-thin,var(--dsw-alias-border-l2,#e0e0e4));border-radius:24px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-1,#fff));box-shadow:0 6px 22px rgba(20,24,40,.05);transition:border-color .15s,box-shadow .15s;}',
       '.dsc-composer:focus-within{border-color:var(--dsw-alias-brand-primary,#93a4ff);box-shadow:0 8px 26px rgba(20,24,40,.09);}',
@@ -1100,25 +1129,16 @@ window.__ModuleLoader__.load({
       '.dsc-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px 10px 12px;}',
       '.dsc-chat.is-side .dsc-tools{padding:0 7px 7px 9px;}',
       '.dsc-chips{display:flex;align-items:center;gap:7px;min-width:0;}',
-      '.dsc-chip{display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 11px;border-radius:16px;border:1px solid var(--dsw-alias-border-l2,#e4e4e8);background:transparent;color:var(--dsw-alias-label-secondary,#565660);font:500 13px/20px system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:background .12s,color .12s,border-color .12s;}',
+      '.dsc-chip{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 11px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#e4e4e8);background:transparent;color:var(--dsw-alias-label-secondary,#565660);font:500 12.5px/20px system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:background .12s,color .12s,border-color .12s;}',
       '.dsc-chip:hover:not(:disabled){background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.05));}',
       '.dsc-chip.is-on{color:var(--dsw-alias-brand-primary,#3f5ce0);border-color:var(--dsw-alias-brand-primary,#93a4ff);background:rgba(77,107,254,.08);}',
       '.dsc-chip:disabled{opacity:.4;cursor:default;}',
       '.dsc-chip svg{width:14px;height:14px;}',
-      '.dsc-preset{position:relative;padding-right:22px;cursor:pointer;}',
-      '.dsc-preset select{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;max-width:104px;padding:0;outline:none;cursor:pointer;text-overflow:ellipsis;}',
-      '.dsc-preset .dsc-chevron{right:6px;width:11px;height:11px;margin-top:-5.5px;}',
-      '.dsc-chat.is-side .dsc-preset{padding-right:20px;}',
-      '.dsc-chat.is-side .dsc-preset select{max-width:62px;}',
-      // 右侧栏很窄：药丸放不下时裁掉，而不是把发送键挤出可见区。
-      '.dsc-chat.is-side .dsc-chips{gap:5px;overflow:hidden;}',
-      '.dsc-chat.is-side .dsc-chip{height:28px;padding:0 9px;font-size:12px;gap:4px;}',
+      // 右侧栏很窄：药丸之间收紧，避免把发送键挤出可见区。
+      '.dsc-chat.is-side .dsc-chips{gap:5px;}',
+      '.dsc-chat.is-side .dsc-chip{height:26px;padding:0 9px;font-size:11.5px;gap:4px;}',
       '.dsc-chat.is-side .dsc-chip svg{width:12px;height:12px;}',
       '.dsc-right{display:flex;align-items:center;gap:6px;flex:0 0 auto;}',
-      '.dsc-attach{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#6b6b75);cursor:pointer;}',
-      '.dsc-attach:hover{background:var(--dsw-alias-button-ghost-active-fill,rgba(0,0,0,.05));}',
-      '.dsc-attach svg{width:16px;height:16px;}',
-      '.dsc-chat.is-side .dsc-attach{width:28px;height:28px;}',
       '.dsc-send{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border:0;border-radius:50%;background:var(--dsw-alias-button-primary-fill,#4d6bfe);color:#fff;cursor:pointer;transition:opacity .12s,transform .12s;}',
       '.dsc-send:hover:not(:disabled){transform:translateY(-1px);}',
       '.dsc-send:disabled{opacity:.4;cursor:default;transform:none;}',
@@ -1303,7 +1323,7 @@ window.__ModuleLoader__.load({
     function modelOptions() {
       var catalog = state.catalog
       if (catalog === null) {
-        return [h('option', { key: 'loading', value: '' }, state.catalogError === null ? '加载模型…' : '模型不可用')]
+        return [{ value: '', label: state.catalogError === null ? '加载模型…' : '模型不可用', disabled: true }]
       }
       var options = []
       var seen = false
@@ -1311,14 +1331,14 @@ window.__ModuleLoader__.load({
         provider.models.forEach(function (model) {
           var value = provider.id + '::' + model.id
           if (value === selectedValue()) seen = true
-          options.push(h('option', { key: value, value: value, title: provider.name + ' · ' + model.name }, model.name))
+          options.push({ value: value, label: model.name, title: provider.name + ' · ' + model.name })
         })
       })
       if (!seen && selectedValue() !== '') {
-        options.unshift(h('option', { key: 'current', value: selectedValue() }, state.model + '（默认）'))
+        options.unshift({ value: selectedValue(), label: state.model + '（默认）' })
       }
       if (options.length === 0) {
-        options.push(h('option', { key: 'empty', value: '' }, '没有可用模型'))
+        options.push({ value: '', label: '没有可用模型', disabled: true })
       }
       return options
     }
@@ -1346,34 +1366,19 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M8 1.6l1.35 3.8L13 6.75l-3.65 1.35L8 11.9 6.65 8.1 3 6.75 6.65 5.4z', fill: 'currentColor' }))
     }
 
-    function globeIcon() {
-      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-        h('circle', { cx: 8, cy: 8, r: 5.6, stroke: 'currentColor', strokeWidth: 1.25 }),
-        h('path', {
-          d: 'M2.4 8h11.2M8 2.4c3 3 3 8.2 0 11.2M8 2.4c-3 3-3 8.2 0 11.2',
-          stroke: 'currentColor',
-          strokeWidth: 1.1,
-        }))
-    }
-
     function chevronIcon() {
       return h('svg', { className: 'dsc-chevron', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
         h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }))
     }
 
+    function checkIcon() {
+      return h('svg', { className: 'dsc-check', viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+        h('path', { d: 'M3.5 8.5 6.5 11.5 12.5 4.5', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
     function plusIcon() {
       return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
         h('path', { d: 'M8 3v10M3 8h10', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
-    }
-
-    function attachIcon() {
-      return h('svg', { viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
-        h('path', {
-          d: 'M10.6 4.2 5.9 8.9a2.2 2.2 0 0 0 3.1 3.1l4.8-4.8a3.8 3.8 0 0 0-5.4-5.4L3.6 6.6a5.4 5.4 0 0 0 7.6 7.6l3.2-3.2',
-          stroke: 'currentColor',
-          strokeWidth: 1.3,
-          strokeLinecap: 'round',
-        }))
     }
 
     function copyIcon() {
@@ -1429,6 +1434,83 @@ window.__ModuleLoader__.load({
     }
 
     // ── 组件：单条消息 ──────────────────────────────────────────────────────
+
+    // ── 组件：胶囊菜单（模型 / 预设共用）──────────────────────────────────────
+
+    /**
+     * 一个药丸按钮 + 自绘下拉菜单，替代原生 select（原生弹层在深色主题下不可控）。
+     * @param {object} props value / options / onSelect / prefix / title / placement
+     */
+    function MenuPill(props) {
+      var openState = useState(false)
+      var open = openState[0]
+      var setOpen = openState[1]
+      var rootRef = useRef(null)
+
+      useEffect(function () {
+        if (!open) return undefined
+        function onDocClick(event) {
+          var node = rootRef.current
+          if (node !== null && typeof node.contains === 'function' && !node.contains(event.target)) setOpen(false)
+        }
+        function onKey(event) {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        document.addEventListener('mousedown', onDocClick)
+        document.addEventListener('keydown', onKey)
+        return function () {
+          document.removeEventListener('mousedown', onDocClick)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [open])
+
+      var options = props.options || []
+      var current = null
+      for (var i = 0; i < options.length; i += 1) {
+        if (options[i].value === props.value) current = options[i]
+      }
+
+      return h('div', {
+        className: 'dsc-pill'
+          + (props.className ? ' ' + props.className : '')
+          + (open ? ' is-open' : ''),
+        ref: rootRef,
+        title: props.title,
+      },
+      h('button', {
+        type: 'button',
+        className: 'dsc-pill-btn',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': open ? 'true' : 'false',
+        onClick: function () { setOpen(!open) },
+      },
+      props.prefix ? h('span', { className: 'dsc-pill-prefix' }, props.prefix) : null,
+      h('span', { className: 'dsc-pill-label' }, current ? current.label : (props.placeholder || '')),
+      chevronIcon()),
+      open
+        ? h('div', {
+          className: 'dsc-menu' + (props.placement === 'up' ? ' is-up' : ''),
+          role: 'listbox',
+        }, options.map(function (option) {
+          var active = option.value === props.value
+          return h('button', {
+            key: 'o:' + option.value + ':' + option.label,
+            type: 'button',
+            role: 'option',
+            'aria-selected': active ? 'true' : 'false',
+            disabled: option.disabled === true,
+            title: option.title || undefined,
+            className: 'dsc-menu-item' + (active ? ' is-active' : '') + (option.disabled ? ' is-disabled' : ''),
+            onClick: function () {
+              setOpen(false)
+              if (option.disabled !== true) props.onSelect(option.value)
+            },
+          },
+          h('span', { className: 'dsc-menu-text' }, option.label),
+          active ? checkIcon() : null)
+        }))
+        : null)
+    }
 
     function MessageRow(props) {
       var message = props.message
@@ -1558,17 +1640,17 @@ window.__ModuleLoader__.load({
         }),
         h('div', { className: 'dsc-tools' },
           h('div', { className: 'dsc-chips' },
-            h('label', {
-              className: 'dsc-chip dsc-preset' + (conv.preset ? ' is-on' : ''),
-              title: presetTitle(conv),
-            },
-            '预设',
-            h('select', {
-              value: conv.preset || '',
-              'aria-label': '选择 Agent 预设',
-              onChange: function (event) { pickPreset(conv, event.target.value) },
-            }, presetOptions(conv)),
-            chevronIcon()),
+            hasPresets()
+              ? h(MenuPill, {
+                className: 'dsc-preset',
+                prefix: '预设',
+                value: conv.preset || '',
+                title: presetTitle(conv),
+                options: presetOptions(conv),
+                placement: 'up',
+                onSelect: function (value) { pickPreset(conv, value) },
+              })
+              : null,
             h('button', {
               type: 'button',
               className: 'dsc-chip' + (snap.deepThink ? ' is-on' : ''),
@@ -1579,25 +1661,8 @@ window.__ModuleLoader__.load({
                 save()
                 emit()
               },
-            }, sparkIcon(), '深度思考'),
-            h('button', {
-              type: 'button',
-              className: 'dsc-chip',
-              title: '智能搜索（当前账号通道未接入）',
-              onClick: function () {
-                notify('当前账号通道没有提供联网搜索，先用手动粘贴的资料提问。')
-              },
-            }, globeIcon(), '智能搜索')),
+            }, sparkIcon(), '深度思考')),
           h('div', { className: 'dsc-right' },
-            h('button', {
-              type: 'button',
-              className: 'dsc-attach',
-              title: '附件（暂未开放）',
-              'aria-label': '附件',
-              onClick: function () {
-                notify('附件上传暂未开放；可以把内容直接粘贴进输入框。')
-              },
-            }, attachIcon()),
             streamingHere
               ? h('button', {
                 type: 'button',
@@ -1668,16 +1733,14 @@ window.__ModuleLoader__.load({
         node.scrollTop = node.scrollHeight
       }
 
-      var modelPill = h('label', {
-        className: 'dsc-model',
-        title: snap.catalogError !== null ? '模型目录加载失败：' + snap.catalogError : '切换模型',
-      },
-      h('select', {
+      var modelPill = h(MenuPill, {
+        className: 'dsc-model-pill',
         value: selectedValue(),
-        'aria-label': '选择模型',
-        onChange: function (event) { pickModel(event.target.value) },
-      }, modelOptions()),
-      chevronIcon())
+        placeholder: '模型',
+        title: snap.catalogError !== null ? '模型目录加载失败：' + snap.catalogError : '切换模型',
+        options: modelOptions(),
+        onSelect: pickModel,
+      })
 
       var top = h('div', { className: 'dsc-top' },
         full

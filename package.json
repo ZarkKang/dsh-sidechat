@@ -1,6 +1,6 @@
 {
   "name": "dsh-sidechat",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "DSH 侧边对话面板：左侧栏入口 + 本地会话历史，可选用 DSH 自带 Agent 预设，页面选中文字可「引用原文 / 侧边对话」。",
   "type": "module",
   "main": "index.js",
